@@ -39,3 +39,12 @@
 
 # debug information files
 *.dwo
+
+# Build directories
+build/
+out/
+
+# Visual Studio
+.vs/
+*.user
+CMakeSettings.json
