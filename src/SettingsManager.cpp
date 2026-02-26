@@ -15,6 +15,7 @@ SettingsManager::SettingsManager() {
     }
 
     m_settings.hotkeys = GetDefaultHotkeys();
+    m_settings.hideExcludedExes = { L"chrome.exe" };
     Load();
 }
 
@@ -39,6 +40,14 @@ void SettingsManager::Load() {
         m_settings.autoRefresh = j.value("autoRefresh", false);
         m_settings.autoRefreshSeconds = j.value("autoRefreshSeconds", 5);
         if (m_settings.autoRefreshSeconds < 2) m_settings.autoRefreshSeconds = 2;
+
+        if (j.contains("hideExcludedExes") && j["hideExcludedExes"].is_array()) {
+            m_settings.hideExcludedExes.clear();
+            for (const auto& ex : j["hideExcludedExes"]) {
+                m_settings.hideExcludedExes.push_back(
+                    JsonUtil::Utf8ToWide(ex.get<std::string>()));
+            }
+        }
 
         if (j.contains("hotkeys") && j["hotkeys"].is_array()) {
             m_settings.hotkeys.clear();
@@ -93,6 +102,11 @@ void SettingsManager::Save() {
     j["restoreShowState"] = m_settings.restoreShowState;
     j["autoRefresh"] = m_settings.autoRefresh;
     j["autoRefreshSeconds"] = m_settings.autoRefreshSeconds;
+
+    j["hideExcludedExes"] = nlohmann::json::array();
+    for (const auto& ex : m_settings.hideExcludedExes) {
+        j["hideExcludedExes"].push_back(JsonUtil::WideToUtf8(ex));
+    }
 
     j["hotkeys"] = nlohmann::json::array();
     for (const auto& hk : m_settings.hotkeys) {

@@ -32,6 +32,10 @@ struct AppSettings {
     // Auto-refresh
     bool autoRefresh = false;
     int autoRefreshSeconds = 5;
+
+    // Executables excluded from hide during profile restore
+    // (some apps like Chrome can't recover from being hidden)
+    std::vector<std::wstring> hideExcludedExes;
 };
 
 class SettingsManager {

@@ -37,6 +37,9 @@ static constexpr int MW_CHK_MIN_TO_TRAY = 2020;
 static constexpr int MW_CHK_START_MIN = 2021;
 static constexpr int MW_CHK_RESTORE_SHOW = 2022;
 static constexpr int MW_CHK_NOTIFICATIONS = 2023;
+static constexpr int MW_BTN_UNHIDE = 2024;
+static constexpr int MW_BTN_UNCHECK_ALL = 2025;
+static constexpr int MW_BTN_REHIDE = 2026;
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE (attribute 20, available Win10 1809+)
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -217,6 +220,9 @@ void MainWindow::CreateControls() {
     m_hBtnTileV = makeBtn(MW_BTN_TILE_V, L"Tile V");
     m_hBtnCascade = makeBtn(MW_BTN_CASCADE, L"Cascade");
     m_hBtnRefresh = makeBtn(MW_BTN_REFRESH, L"Refresh");
+    m_hBtnUnhide = makeBtn(MW_BTN_UNHIDE, L"Unhide");
+    m_hBtnRehide = makeBtn(MW_BTN_REHIDE, L"Re-hide");
+    m_hBtnUncheckAll = makeBtn(MW_BTN_UNCHECK_ALL, L"Uncheck All");
     m_hBtnSettings = makeBtn(MW_BTN_SETTINGS, L"Settings...");
 
     // Monitor combo
@@ -569,6 +575,9 @@ void MainWindow::ApplyTheme() {
     invalidBtn(m_hBtnTileV);
     invalidBtn(m_hBtnCascade);
     invalidBtn(m_hBtnRefresh);
+    invalidBtn(m_hBtnUnhide);
+    invalidBtn(m_hBtnRehide);
+    invalidBtn(m_hBtnUncheckAll);
     invalidBtn(m_hBtnSettings);
 
     // Invalidate labels
@@ -842,6 +851,86 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
             UpdateStatusBar();
             break;
 
+        case MW_BTN_UNHIDE: {
+            // Find ALL hidden top-level windows that look like real app windows
+            // (hidden windows are filtered out of the list, so we must scan directly)
+            struct UnhideData {
+                int shown;
+                HWND selfWnd;
+                std::vector<HWND>* tracked;
+            };
+            m_unhiddenWindows.clear();
+            UnhideData ud = { 0, m_hWnd, &m_unhiddenWindows };
+            EnumWindows([](HWND hWnd, LPARAM lParam) -> BOOL {
+                auto* d = reinterpret_cast<UnhideData*>(lParam);
+                if (!IsWindow(hWnd) || IsWindowVisible(hWnd)) return TRUE;
+                if (hWnd == d->selfWnd || hWnd == GetShellWindow()) return TRUE;
+
+                // Must have a title
+                if (GetWindowTextLengthW(hWnd) == 0) return TRUE;
+
+                // Skip tool windows
+                LONG_PTR exStyle = GetWindowLongPtrW(hWnd, GWL_EXSTYLE);
+                if (exStyle & WS_EX_TOOLWINDOW) return TRUE;
+
+                // Must be a top-level window (no owner, or has WS_EX_APPWINDOW)
+                HWND hOwner = GetWindow(hWnd, GW_OWNER);
+                if (hOwner && !(exStyle & WS_EX_APPWINDOW)) return TRUE;
+
+                // Skip cloaked (hidden UWP apps are supposed to be hidden)
+                DWORD cloaked = 0;
+                DwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+                if (cloaked != 0) return TRUE;
+
+                ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+                d->tracked->push_back(hWnd);
+                d->shown++;
+                return TRUE;
+            }, reinterpret_cast<LPARAM>(&ud));
+
+            if (ud.shown > 0) {
+                wchar_t msg[64];
+                _snwprintf_s(msg, _countof(msg), _TRUNCATE, L"Unhid %d window(s).", ud.shown);
+                MessageBoxW(m_hWnd, msg, L"sPos", MB_OK | MB_ICONINFORMATION);
+                PopulateWindowList();
+                UpdateStatusBar();
+            } else {
+                MessageBoxW(m_hWnd, L"No hidden windows found.", L"sPos", MB_OK | MB_ICONINFORMATION);
+            }
+            break;
+        }
+
+        case MW_BTN_REHIDE: {
+            // Re-hide all windows that were unhidden by the last Unhide operation
+            int hidden = 0;
+            for (HWND hWnd : m_unhiddenWindows) {
+                if (IsWindow(hWnd) && IsWindowVisible(hWnd)) {
+                    ShowWindow(hWnd, SW_HIDE);
+                    ++hidden;
+                }
+            }
+            if (hidden > 0) {
+                wchar_t msg[64];
+                _snwprintf_s(msg, _countof(msg), _TRUNCATE, L"Re-hid %d window(s).", hidden);
+                MessageBoxW(m_hWnd, msg, L"sPos", MB_OK | MB_ICONINFORMATION);
+                m_unhiddenWindows.clear();
+                PopulateWindowList();
+                UpdateStatusBar();
+            } else {
+                MessageBoxW(m_hWnd, L"No windows to re-hide.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                m_unhiddenWindows.clear();
+            }
+            break;
+        }
+
+        case MW_BTN_UNCHECK_ALL: {
+            int count = ListView_GetItemCount(m_hListWindows);
+            for (int i = 0; i < count; ++i) {
+                ListView_SetCheckState(m_hListWindows, i, FALSE);
+            }
+            break;
+        }
+
         case MW_BTN_SETTINGS:
             ShowSettingsDialog();
             break;
@@ -926,12 +1015,38 @@ void MainWindow::OnNotify(NMHDR* pNMHDR) {
     if (pNMHDR->idFrom == MW_LIST_WINDOWS && pNMHDR->code == NM_RCLICK) {
         NMITEMACTIVATE* pItem = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
         if (pItem->iItem >= 0 && pItem->iItem < (int)m_windowEntries.size()) {
+            auto& entry = m_windowEntries[pItem->iItem];
+
+            // Check if this exe is in the exclusion list
+            std::wstring exeName = entry.exeName;
+            for (auto& c : exeName) c = towlower(c);
+            bool isExcluded = false;
+            auto* sm = App::Instance().GetSettingsManager();
+            if (sm) {
+                for (const auto& ex : sm->GetSettings().hideExcludedExes) {
+                    std::wstring exLower = ex;
+                    for (auto& c : exLower) c = towlower(c);
+                    if (exLower == exeName) { isExcluded = true; break; }
+                }
+            }
+
             POINT pt;
             GetCursorPos(&pt);
             HMENU hMenu = CreatePopupMenu();
             AppendMenuW(hMenu, MF_STRING, 50001, L"Edit Position...");
             AppendMenuW(hMenu, MF_STRING, 50002, L"Save to Profile...");
             AppendMenuW(hMenu, MF_STRING, 50003, L"Load from Profile...");
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(hMenu, MF_STRING, 50004, L"Hide Window");
+            AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            if (isExcluded) {
+                std::wstring label = L"Remove '" + entry.exeName + L"' from Hide Exclusions";
+                AppendMenuW(hMenu, MF_STRING, 50006, label.c_str());
+            } else {
+                std::wstring label = L"Exclude '" + entry.exeName + L"' from Hide";
+                AppendMenuW(hMenu, MF_STRING, 50005, label.c_str());
+            }
+
             int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                                      pt.x, pt.y, 0, m_hWnd, nullptr);
             DestroyMenu(hMenu);
@@ -942,6 +1057,31 @@ void MainWindow::OnNotify(NMHDR* pNMHDR) {
                 DoSaveWindowToProfile(pItem->iItem);
             } else if (cmd == 50003) {
                 DoLoadWindowFromProfile(pItem->iItem);
+            } else if (cmd == 50004) {
+                // Hide the window
+                if (IsWindow(entry.hWnd)) {
+                    ShowWindow(entry.hWnd, SW_HIDE);
+                    PopulateWindowList();
+                    UpdateStatusBar();
+                }
+            } else if (cmd == 50005) {
+                // Add to exclusion list
+                if (sm) {
+                    sm->GetSettings().hideExcludedExes.push_back(entry.exeName);
+                    sm->Save();
+                }
+            } else if (cmd == 50006) {
+                // Remove from exclusion list
+                if (sm) {
+                    auto& exes = sm->GetSettings().hideExcludedExes;
+                    exes.erase(std::remove_if(exes.begin(), exes.end(),
+                        [&](const std::wstring& ex) {
+                            std::wstring exLower = ex;
+                            for (auto& c : exLower) c = towlower(c);
+                            return exLower == exeName;
+                        }), exes.end());
+                    sm->Save();
+                }
             }
         }
     }
@@ -1180,8 +1320,8 @@ void MainWindow::DoLoadProfile() {
 
     pm->SetLastUsedProfile(names[sel]);
     auto* sm = App::Instance().GetSettingsManager();
-    bool restoreShow = sm ? sm->GetSettings().restoreShowState : true;
-    auto result = WindowArranger::RestoreProfile(*profile, restoreShow);
+    auto& s = sm->GetSettings();
+    auto result = WindowArranger::RestoreProfile(*profile, s.restoreShowState, s.hideExcludedExes);
 
     wchar_t notif[256];
     _snwprintf_s(notif, _countof(notif), _TRUNCATE,
@@ -1614,6 +1754,10 @@ struct EditWindowData {
     COLORREF clrText;
     COLORREF clrListBg;
     COLORREF clrListText;
+    COLORREF clrBtnFace;
+    COLORREF clrBtnText;
+    HBRUSH hBrBg = nullptr;
+    HBRUSH hBrEdit = nullptr;
 };
 
 static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1633,8 +1777,73 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
             SetDlgItemInt(hDlg, 203, data->width, FALSE);
             SetDlgItemInt(hDlg, 204, data->height, FALSE);
 
+            // Apply dark theme to dialog
+            if (data->isDark) {
+                BOOL useDark = TRUE;
+                DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
+                data->hBrBg = CreateSolidBrush(data->clrBg);
+                data->hBrEdit = CreateSolidBrush(data->clrListBg);
+            }
+
             // Flash the target window to help identify it
             FlashWindow(data->targetWnd, TRUE);
+            return TRUE;
+        }
+
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrText);
+                SetBkColor(hdc, data->clrBg);
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_CTLCOLOREDIT: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrListText);
+                SetBkColor(hdc, data->clrListBg);
+                return (INT_PTR)data->hBrEdit;
+            }
+            break;
+        }
+
+        case WM_CTLCOLORDLG: {
+            if (data && data->isDark) {
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_DRAWITEM: {
+            if (!data || !data->isDark) break;
+            auto* pDIS = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (pDIS->CtlType != ODT_BUTTON) break;
+
+            HDC hdc = pDIS->hDC;
+            RECT rc = pDIS->rcItem;
+            HBRUSH hBr = CreateSolidBrush(data->clrBtnFace);
+            FillRect(hdc, &rc, hBr);
+            DeleteObject(hBr);
+
+            // Border
+            HPEN hPen = CreatePen(PS_SOLID, 1, data->clrText);
+            HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
+            HBRUSH hOldBr = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(hdc, hOldBr);
+            SelectObject(hdc, hOldPen);
+            DeleteObject(hPen);
+
+            // Text
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, data->clrBtnText);
+            wchar_t text[64] = {};
+            GetWindowTextW(pDIS->hwndItem, text, 64);
+            DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             return TRUE;
         }
 
@@ -1768,8 +1977,19 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
         }
 
         case WM_CLOSE:
+            if (data) {
+                if (data->hBrBg) { DeleteObject(data->hBrBg); data->hBrBg = nullptr; }
+                if (data->hBrEdit) { DeleteObject(data->hBrEdit); data->hBrEdit = nullptr; }
+            }
             EndDialog(hDlg, IDCANCEL);
             return TRUE;
+
+        case WM_DESTROY:
+            if (data) {
+                if (data->hBrBg) { DeleteObject(data->hBrBg); data->hBrBg = nullptr; }
+                if (data->hBrEdit) { DeleteObject(data->hBrEdit); data->hBrEdit = nullptr; }
+            }
+            break;
     }
     return FALSE;
 }
@@ -1800,6 +2020,8 @@ void MainWindow::DoEditWindow(int index) {
     data.clrText = m_clrText;
     data.clrListBg = m_clrListBg;
     data.clrListText = m_clrListText;
+    data.clrBtnFace = m_clrBtnFace;
+    data.clrBtnText = m_clrBtnText;
 
     // Build in-memory dialog template
     // Controls: 4 labels + 4 edits + Profiles + Apply + OK + Cancel = 12 controls
@@ -1851,11 +2073,13 @@ void MainWindow::DoEditWindow(int index) {
     addItem(SS_RIGHT, 84, 30, 24, 10, 0xFFFF, L"STATIC", L"H:");
     addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 110, 28, 45, 14, 204, L"EDIT", L"");
 
-    // Buttons row
-    addItem(BS_PUSHBUTTON | WS_TABSTOP, 4, 56, 48, 14, 206, L"BUTTON", L"Profiles...");
-    addItem(BS_PUSHBUTTON | WS_TABSTOP, 54, 56, 42, 14, 205, L"BUTTON", L"Apply");
-    addItem(BS_DEFPUSHBUTTON | WS_TABSTOP, 102, 56, 42, 14, IDOK, L"BUTTON", L"OK");
-    addItem(BS_PUSHBUTTON | WS_TABSTOP, 150, 56, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+    // Buttons row (owner-drawn in dark mode for theme consistency)
+    DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
+    DWORD defBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
+    addItem(btnStyle, 4, 56, 48, 14, 206, L"BUTTON", L"Profiles...");
+    addItem(btnStyle, 54, 56, 42, 14, 205, L"BUTTON", L"Apply");
+    addItem(defBtnStyle, 102, 56, 42, 14, IDOK, L"BUTTON", L"OK");
+    addItem(btnStyle, 150, 56, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
 
     DialogBoxIndirectParamW(m_hInstance,
         reinterpret_cast<DLGTEMPLATE*>(dlgBuf), m_hWnd, EditWindowDlgProc,
@@ -2144,11 +2368,18 @@ void MainWindow::LayoutControls() {
     tileX += btnW + margin / 2;
     MoveWindow(m_hBtnCascade, tileX, controlY, btnW, btnH, TRUE);
 
-    // Row 2: Refresh button + auto-refresh checkbox + interval
+    // Row 2: Refresh + Unhide + Re-hide + Uncheck All + auto-refresh checkbox + interval
     controlY += btnH + margin / 2;
-    MoveWindow(m_hBtnRefresh, rightX, controlY, btnW, btnH, TRUE);
+    int smallBtnW = DpiScale(68);
+    MoveWindow(m_hBtnRefresh, rightX, controlY, smallBtnW, btnH, TRUE);
+    int bx = rightX + smallBtnW + margin / 2;
+    MoveWindow(m_hBtnUnhide, bx, controlY, smallBtnW, btnH, TRUE);
+    bx += smallBtnW + margin / 2;
+    MoveWindow(m_hBtnRehide, bx, controlY, smallBtnW, btnH, TRUE);
+    bx += smallBtnW + margin / 2;
+    MoveWindow(m_hBtnUncheckAll, bx, controlY, btnW, btnH, TRUE);
 
-    int arX = rightX + btnW + margin;
+    int arX = bx + btnW + margin;
     int chkW = DpiScale(100);
     MoveWindow(m_hChkAutoRefresh, arX, controlY + DpiScale(2), chkW, DpiScale(20), TRUE);
 

@@ -14,7 +14,8 @@ public:
         int notFound = 0;
         int failed = 0;
     };
-    static RestoreResult RestoreProfile(const ProfileData& profile, bool restoreShowState = true);
+    static RestoreResult RestoreProfile(const ProfileData& profile, bool restoreShowState = true,
+                                        const std::vector<std::wstring>& hideExcludedExes = {});
 
     // Tile windows
     static bool TileWindowsOnMonitor(HMONITOR hMonitor, bool horizontal = true);

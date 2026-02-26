@@ -83,6 +83,9 @@ private:
     HWND m_hBtnCascade = nullptr;
     HWND m_hBtnRefresh = nullptr;
     HWND m_hBtnSettings = nullptr;
+    HWND m_hBtnUnhide = nullptr;
+    HWND m_hBtnRehide = nullptr;
+    HWND m_hBtnUncheckAll = nullptr;
     HWND m_hStatusBar = nullptr;
 
     // Theme controls
@@ -132,6 +135,9 @@ private:
         int height;
     };
     std::vector<WindowListEntry> m_windowEntries;
+
+    // Windows that were unhidden by the Unhide button (for Re-hide)
+    std::vector<HWND> m_unhiddenWindows;
 
     // Auto-refresh state
     bool m_autoRefresh = false;

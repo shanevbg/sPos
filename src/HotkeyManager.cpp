@@ -64,8 +64,9 @@ void HotkeyManager::HandleHotkey(int hotkeyId) {
                 const auto* profile = pm->GetProfile(lastProfile);
                 if (profile) {
                     auto* sm = app.GetSettingsManager();
-                    bool restoreShow = sm ? sm->GetSettings().restoreShowState : true;
-                    auto result = WindowArranger::RestoreProfile(*profile, restoreShow);
+                    auto& s = sm->GetSettings();
+                    auto result = WindowArranger::RestoreProfile(
+                        *profile, s.restoreShowState, s.hideExcludedExes);
                     LOG_INFO(L"Quick load via hotkey: restored %d/%d windows",
                              result.restored, result.totalSaved);
                 }

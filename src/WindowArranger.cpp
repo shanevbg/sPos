@@ -7,7 +7,9 @@
 #include <map>
 #include <set>
 
-WindowArranger::RestoreResult WindowArranger::RestoreProfile(const ProfileData& profile, bool restoreShowState) {
+WindowArranger::RestoreResult WindowArranger::RestoreProfile(
+        const ProfileData& profile, bool restoreShowState,
+        const std::vector<std::wstring>& hideExcludedExes) {
     RestoreResult result;
     result.totalSaved = (int)profile.windows.size();
 
@@ -23,10 +25,37 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(const ProfileData& 
     std::sort(matches.begin(), matches.end(),
               [](const auto& a, const auto& b) { return a.second.zOrder < b.second.zOrder; });
 
-    // Phase 1: Hide all windows and un-maximize/un-minimize them.
-    // Hiding first prevents Windows from fighting repositioning as each
-    // window is moved, especially with multi-monitor spanning windows.
-    for (auto& [hWnd, state] : matches) {
+    // Build a set of excluded exe filenames (lowercase) for fast lookup
+    auto toLower = [](std::wstring s) {
+        for (auto& c : s) c = towlower(c);
+        return s;
+    };
+    std::set<std::wstring> excludedSet;
+    for (const auto& ex : hideExcludedExes) {
+        excludedSet.insert(toLower(ex));
+    }
+
+    // Check if a window's exe is excluded from hiding
+    auto isExcluded = [&](HWND hWnd) -> bool {
+        if (excludedSet.empty()) return false;
+        auto info = WindowEnumerator::GetWindowInfo(hWnd);
+        std::wstring exeName = info.exePath;
+        auto pos = exeName.find_last_of(L'\\');
+        if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+        return excludedSet.count(toLower(exeName)) > 0;
+    };
+
+    // Partition matches into hideable and excluded
+    std::vector<std::pair<HWND, SavedWindowState>> hideable, excluded;
+    for (auto& m : matches) {
+        if (isExcluded(m.first))
+            excluded.push_back(m);
+        else
+            hideable.push_back(m);
+    }
+
+    // Phase 1: Hide hideable windows and un-maximize/un-minimize them.
+    for (auto& [hWnd, state] : hideable) {
         ShowWindow(hWnd, SW_HIDE);
 
         WINDOWPLACEMENT wp = {};
@@ -39,13 +68,35 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(const ProfileData& 
         }
     }
 
-    // Phase 2: Batch move all windows to their saved positions
-    // Windows are hidden so the OS won't interfere
-    int moved = BatchMoveWindows(matches);
+    // For excluded windows, just restore from max/min without hiding
+    for (auto& [hWnd, state] : excluded) {
+        WINDOWPLACEMENT wp = {};
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(hWnd, &wp)) {
+            if (wp.showCmd == SW_SHOWMINIMIZED || wp.showCmd == SW_SHOWMAXIMIZED) {
+                ShowWindow(hWnd, SW_RESTORE);
+            }
+        }
+    }
+
+    // Phase 2: Batch move hideable windows (hidden, no OS interference)
+    int moved = BatchMoveWindows(hideable);
+    // Move excluded windows individually (they're still visible)
+    for (auto& [hWnd, state] : excluded) {
+        auto targetRect = AdjustForDwmBorders(hWnd, state.normalRect);
+        UINT targetDpi = GetDpiForWindow(hWnd);
+        if (state.dpiAtSave != targetDpi && state.dpiAtSave > 0) {
+            targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, targetDpi);
+        }
+        if (SetWindowPos(hWnd, nullptr, targetRect.x, targetRect.y,
+                         targetRect.width, targetRect.height,
+                         SWP_NOZORDER | SWP_NOACTIVATE))
+            moved++;
+    }
     result.failed = (int)matches.size() - moved;
     result.restored = moved;
 
-    // Phase 3: Restore z-order while still hidden
+    // Phase 3: Restore z-order (all windows)
     HWND hWndInsertAfter = HWND_TOP;
     for (const auto& [hWnd, state] : matches) {
         SetWindowPos(hWnd, hWndInsertAfter, 0, 0, 0, 0,
@@ -53,8 +104,8 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(const ProfileData& 
         hWndInsertAfter = hWnd;
     }
 
-    // Phase 4: Show all windows in z-order, applying saved show state
-    for (const auto& [hWnd, state] : matches) {
+    // Phase 4: Show hideable windows, apply show state to all
+    for (const auto& [hWnd, state] : hideable) {
         if (restoreShowState && state.showState == WindowShowState::Maximized) {
             ShowWindow(hWnd, SW_SHOWMAXIMIZED);
         } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
@@ -63,9 +114,17 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(const ProfileData& 
             ShowWindow(hWnd, SW_SHOWNOACTIVATE);
         }
     }
+    // Apply show state to excluded (already visible)
+    for (const auto& [hWnd, state] : excluded) {
+        if (restoreShowState && state.showState == WindowShowState::Maximized) {
+            ShowWindow(hWnd, SW_MAXIMIZE);
+        } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
+            ShowWindow(hWnd, SW_MINIMIZE);
+        }
+    }
 
-    LOG_INFO(L"Restored %d/%d windows for profile '%s'",
-             result.restored, result.totalSaved, profile.name.c_str());
+    LOG_INFO(L"Restored %d/%d windows for profile '%s' (%d excluded from hide)",
+             result.restored, result.totalSaved, profile.name.c_str(), (int)excluded.size());
     return result;
 }
 

@@ -200,9 +200,9 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                         auto lastProfile = app->m_profileManager->GetLastUsedProfile();
                         const auto* profile = app->m_profileManager->GetProfile(lastProfile);
                         if (profile) {
-                            bool restoreShow = app->m_settingsManager ?
-                                app->m_settingsManager->GetSettings().restoreShowState : true;
-                            auto result = WindowArranger::RestoreProfile(*profile, restoreShow);
+                            auto& s = app->m_settingsManager->GetSettings();
+                            auto result = WindowArranger::RestoreProfile(
+                                *profile, s.restoreShowState, s.hideExcludedExes);
                             wchar_t notif[256];
                             _snwprintf_s(notif, _countof(notif), _TRUNCATE,
                                 L"Restored %d/%d windows", result.restored, result.totalSaved);
@@ -240,9 +240,9 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                         const auto* profile = app->m_profileManager->GetProfile(names[idx]);
                         if (profile) {
                             app->m_profileManager->SetLastUsedProfile(names[idx]);
-                            bool restoreShow = app->m_settingsManager ?
-                                app->m_settingsManager->GetSettings().restoreShowState : true;
-                            auto result = WindowArranger::RestoreProfile(*profile, restoreShow);
+                            auto& s = app->m_settingsManager->GetSettings();
+                            auto result = WindowArranger::RestoreProfile(
+                                *profile, s.restoreShowState, s.hideExcludedExes);
                             wchar_t notif[256];
                             _snwprintf_s(notif, _countof(notif), _TRUNCATE,
                                 L"Restored %d/%d windows from '%s'",
