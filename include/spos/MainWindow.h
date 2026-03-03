@@ -46,6 +46,11 @@ private:
     void DoEditWindow(int index);
     void DoSaveWindowToProfile(int index);
     void DoLoadWindowFromProfile(int index);
+    void DoCenterOnPrimary(int index, bool resizeToQuarterArea);
+
+    // Helpers for checkbox-aware operations
+    std::vector<HWND> GetCheckedHwnds();
+    void UpdateCheckAllButtonText();
 
 public:
     void ShowSettingsDialog();
@@ -142,6 +147,9 @@ private:
     // Auto-refresh state
     bool m_autoRefresh = false;
     int m_autoRefreshSeconds = 5;
+
+    // Suppress LVN_ITEMCHANGED during bulk check/uncheck
+    bool m_suppressCheckNotify = false;
 
     static constexpr wchar_t WINDOW_CLASS[] = L"sPosMainWindow";
 };

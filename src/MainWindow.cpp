@@ -12,6 +12,8 @@
 #include <dwmapi.h>
 #include <uxtheme.h>
 #include <algorithm>
+#include <map>
+#include <cmath>
 
 // Control IDs for the main window (using 2000+ range to avoid resource.h conflicts)
 static constexpr int MW_LIST_WINDOWS = 2001;
@@ -189,7 +191,7 @@ void MainWindow::CreateControls() {
     ListView_SetExtendedListViewStyle(m_hListWindows, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
     SendMessageW(m_hListWindows, WM_SETFONT, (WPARAM)m_hFont, TRUE);
 
-    // Columns: Title, Exe, Monitor, X, Y, W, H
+    // Columns: Title, Exe, Monitor, X, Y, W, H, Center, Center+Resize
     LVCOLUMNW cols[] = {
         { LVCF_TEXT | LVCF_WIDTH, 0, DpiScale(180), (LPWSTR)L"Title" },
         { LVCF_TEXT | LVCF_WIDTH, 0, DpiScale(120), (LPWSTR)L"Executable" },
@@ -198,8 +200,10 @@ void MainWindow::CreateControls() {
         { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, LVCFMT_RIGHT, DpiScale(50),  (LPWSTR)L"Y" },
         { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, LVCFMT_RIGHT, DpiScale(50),  (LPWSTR)L"W" },
         { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, LVCFMT_RIGHT, DpiScale(50),  (LPWSTR)L"H" },
+        { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, LVCFMT_CENTER, DpiScale(30), (LPWSTR)L"\u25CE" },
+        { LVCF_TEXT | LVCF_WIDTH | LVCF_FMT, LVCFMT_CENTER, DpiScale(30), (LPWSTR)L"\u267B" },
     };
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 9; ++i) {
         ListView_InsertColumn(m_hListWindows, i, &cols[i]);
     }
 
@@ -377,7 +381,12 @@ void MainWindow::PopulateWindowList() {
 
         _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", e.height);
         ListView_SetItemText(m_hListWindows, i, 6, buf);
+
+        ListView_SetItemText(m_hListWindows, i, 7, (LPWSTR)L"\u25CE");
+        ListView_SetItemText(m_hListWindows, i, 8, (LPWSTR)L"\u267B");
     }
+
+    UpdateCheckAllButtonText();
 }
 
 void MainWindow::PopulateProfileList() {
@@ -641,6 +650,9 @@ void MainWindow::SortWindowList() {
 
         _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", e.height);
         ListView_SetItemText(m_hListWindows, i, 6, buf);
+
+        ListView_SetItemText(m_hListWindows, i, 7, (LPWSTR)L"\u25CE");
+        ListView_SetItemText(m_hListWindows, i, 8, (LPWSTR)L"\u267B");
     }
 
     UpdateSortHeader();
@@ -815,31 +827,60 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
 
         case MW_BTN_TILE_H:
         case MW_BTN_TILE_V: {
+            auto checked = GetCheckedHwnds();
+            if (checked.empty()) {
+                MessageBoxW(m_hWnd, L"No windows are checked.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                break;
+            }
             bool horiz = (id == MW_BTN_TILE_H);
             int sel = (int)SendMessageW(m_hComboMonitor, CB_GETCURSEL, 0, 0);
             if (sel == 0) {
-                WindowArranger::TileWindowsAllMonitors(horiz);
+                // Group checked windows by monitor
+                std::map<HMONITOR, std::vector<HWND>> groups;
+                for (HWND h : checked)
+                    groups[MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)].push_back(h);
+                for (auto& [hMon, wins] : groups)
+                    WindowArranger::TileWindows(wins, hMon, horiz);
             } else {
                 auto monitors = MonitorInfo::EnumerateMonitors();
                 if (sel - 1 < (int)monitors.size()) {
-                    WindowArranger::TileWindowsOnMonitor(monitors[sel - 1].hMonitor, horiz);
+                    HMONITOR targetMon = monitors[sel - 1].hMonitor;
+                    std::vector<HWND> onMon;
+                    for (HWND h : checked) {
+                        if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == targetMon)
+                            onMon.push_back(h);
+                    }
+                    if (!onMon.empty())
+                        WindowArranger::TileWindows(onMon, targetMon, horiz);
                 }
             }
             break;
         }
 
         case MW_BTN_CASCADE: {
+            auto checked = GetCheckedHwnds();
+            if (checked.empty()) {
+                MessageBoxW(m_hWnd, L"No windows are checked.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                break;
+            }
             int sel = (int)SendMessageW(m_hComboMonitor, CB_GETCURSEL, 0, 0);
             auto monitors = MonitorInfo::EnumerateMonitors();
             if (sel == 0) {
-                for (const auto& mon : monitors) {
-                    if (mon.isPrimary) {
-                        WindowArranger::CascadeWindowsOnMonitor(mon.hMonitor);
-                        break;
-                    }
-                }
+                // Group checked windows by monitor
+                std::map<HMONITOR, std::vector<HWND>> groups;
+                for (HWND h : checked)
+                    groups[MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST)].push_back(h);
+                for (auto& [hMon, wins] : groups)
+                    WindowArranger::CascadeWindows(wins, hMon);
             } else if (sel - 1 < (int)monitors.size()) {
-                WindowArranger::CascadeWindowsOnMonitor(monitors[sel - 1].hMonitor);
+                HMONITOR targetMon = monitors[sel - 1].hMonitor;
+                std::vector<HWND> onMon;
+                for (HWND h : checked) {
+                    if (MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == targetMon)
+                        onMon.push_back(h);
+                }
+                if (!onMon.empty())
+                    WindowArranger::CascadeWindows(onMon, targetMon);
             }
             break;
         }
@@ -925,9 +966,19 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
 
         case MW_BTN_UNCHECK_ALL: {
             int count = ListView_GetItemCount(m_hListWindows);
+            // Count how many are checked
+            int checkedCount = 0;
             for (int i = 0; i < count; ++i) {
-                ListView_SetCheckState(m_hListWindows, i, FALSE);
+                if (ListView_GetCheckState(m_hListWindows, i)) ++checkedCount;
             }
+            // Toggle: if all checked → uncheck all, otherwise → check all
+            BOOL newState = (checkedCount == count) ? FALSE : TRUE;
+            m_suppressCheckNotify = true;
+            for (int i = 0; i < count; ++i) {
+                ListView_SetCheckState(m_hListWindows, i, newState);
+            }
+            m_suppressCheckNotify = false;
+            UpdateCheckAllButtonText();
             break;
         }
 
@@ -1005,6 +1056,29 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
 }
 
 void MainWindow::OnNotify(NMHDR* pNMHDR) {
+    // Handle action column clicks (Center / Center+Resize)
+    if (pNMHDR->idFrom == MW_LIST_WINDOWS && pNMHDR->code == NM_CLICK) {
+        auto* pItem = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
+        if (pItem->iItem >= 0 && pItem->iItem < (int)m_windowEntries.size()) {
+            if (pItem->iSubItem == 7) {
+                DoCenterOnPrimary(pItem->iItem, false);
+            } else if (pItem->iSubItem == 8) {
+                DoCenterOnPrimary(pItem->iItem, true);
+            }
+        }
+    }
+
+    // Update toggle button text when checkbox state changes
+    if (pNMHDR->idFrom == MW_LIST_WINDOWS && pNMHDR->code == LVN_ITEMCHANGED && !m_suppressCheckNotify) {
+        auto* pLV = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
+        if (pLV->uChanged & LVIF_STATE) {
+            // Check if the state image (checkbox) changed
+            if ((pLV->uOldState & LVIS_STATEIMAGEMASK) != (pLV->uNewState & LVIS_STATEIMAGEMASK)) {
+                UpdateCheckAllButtonText();
+            }
+        }
+    }
+
     if (pNMHDR->idFrom == MW_LIST_WINDOWS && pNMHDR->code == NM_DBLCLK) {
         NMITEMACTIVATE* pItem = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
         if (pItem->iItem >= 0 && pItem->iItem < (int)m_windowEntries.size()) {
@@ -1090,9 +1164,10 @@ void MainWindow::OnNotify(NMHDR* pNMHDR) {
         DoLoadProfile();
     }
 
-    // Column click for sorting
+    // Column click for sorting (skip action columns 7+)
     if (pNMHDR->idFrom == MW_LIST_WINDOWS && pNMHDR->code == LVN_COLUMNCLICK) {
         auto* pLV = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
+        if (pLV->iSubItem >= 7) return; // action columns, not sortable
         if (m_sortColumn == pLV->iSubItem) {
             m_sortAscending = !m_sortAscending;
         } else {
@@ -2401,6 +2476,105 @@ void MainWindow::LayoutControls() {
 
     int secLabelW = DpiScale(20);
     MoveWindow(m_hLabelRefreshSec, arX + chkW + margin / 2 + editW + DpiScale(18), controlY + DpiScale(4), secLabelW, labelH, TRUE);
+}
+
+// ---- Checkbox Helpers ----
+
+std::vector<HWND> MainWindow::GetCheckedHwnds() {
+    std::vector<HWND> result;
+    int count = ListView_GetItemCount(m_hListWindows);
+    for (int i = 0; i < count; ++i) {
+        if (ListView_GetCheckState(m_hListWindows, i) && i < (int)m_windowEntries.size()) {
+            result.push_back(m_windowEntries[i].hWnd);
+        }
+    }
+    return result;
+}
+
+void MainWindow::UpdateCheckAllButtonText() {
+    int count = ListView_GetItemCount(m_hListWindows);
+    int checkedCount = 0;
+    for (int i = 0; i < count; ++i) {
+        if (ListView_GetCheckState(m_hListWindows, i)) ++checkedCount;
+    }
+    SetWindowTextW(m_hBtnUncheckAll, (checkedCount == count && count > 0) ? L"Uncheck All" : L"Check All");
+    InvalidateRect(m_hBtnUncheckAll, nullptr, TRUE);
+}
+
+// ---- Center on Primary ----
+
+void MainWindow::DoCenterOnPrimary(int index, bool resizeToQuarterArea) {
+    if (index < 0 || index >= (int)m_windowEntries.size()) return;
+    auto& entry = m_windowEntries[index];
+    if (!IsWindow(entry.hWnd)) return;
+
+    // Confirmation prompt (if enabled)
+    auto* sm = App::Instance().GetSettingsManager();
+    if (sm && sm->GetSettings().confirmCenterAction) {
+        const wchar_t* msg = resizeToQuarterArea
+            ? L"Center and resize this window to 25% of the primary display area?\n\n"
+              L"(Hold Shift when clicking OK to disable this prompt)"
+            : L"Center this window on the primary display?\n\n"
+              L"(Hold Shift when clicking OK to disable this prompt)";
+        int result = MessageBoxW(m_hWnd, msg, L"sPos - Confirm", MB_OKCANCEL | MB_ICONQUESTION);
+        if (result != IDOK) return;
+        if (GetKeyState(VK_SHIFT) & 0x8000) {
+            sm->GetSettings().confirmCenterAction = false;
+            sm->Save();
+        }
+    }
+
+    // Get primary monitor work area
+    auto primary = MonitorInfo::GetPrimaryMonitor();
+    int workW = primary.rcWork.right - primary.rcWork.left;
+    int workH = primary.rcWork.bottom - primary.rcWork.top;
+
+    int newW = entry.width;
+    int newH = entry.height;
+
+    if (resizeToQuarterArea) {
+        // 25% of display area, preserving window's aspect ratio
+        // sqrt(0.25) = 0.5 scale factor per dimension
+        double targetArea = (double)workW * (double)workH * 0.25;
+        double aspect = (entry.height > 0) ? (double)entry.width / (double)entry.height : 1.5;
+        newH = (int)std::sqrt(targetArea / aspect);
+        newW = (int)(newH * aspect);
+        if (newW < 200) newW = 200;
+        if (newH < 150) newH = 150;
+    }
+
+    int newX = primary.rcWork.left + (workW - newW) / 2;
+    int newY = primary.rcWork.top + (workH - newH) / 2;
+
+    SetWindowPos(entry.hWnd, HWND_TOP, newX, newY, newW, newH, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    // Update entry and refresh this row
+    entry.x = newX;
+    entry.y = newY;
+    entry.width = newW;
+    entry.height = newH;
+
+    // Update monitor number
+    auto monitors = MonitorInfo::EnumerateMonitors();
+    HMONITOR hMon = MonitorFromWindow(entry.hWnd, MONITOR_DEFAULTTONEAREST);
+    for (int m = 0; m < (int)monitors.size(); ++m) {
+        if (monitors[m].hMonitor == hMon) {
+            entry.monitorNumber = m + 1;
+            break;
+        }
+    }
+
+    wchar_t buf[32];
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", entry.monitorNumber);
+    ListView_SetItemText(m_hListWindows, index, 2, buf);
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", entry.x);
+    ListView_SetItemText(m_hListWindows, index, 3, buf);
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", entry.y);
+    ListView_SetItemText(m_hListWindows, index, 4, buf);
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", entry.width);
+    ListView_SetItemText(m_hListWindows, index, 5, buf);
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", entry.height);
+    ListView_SetItemText(m_hListWindows, index, 6, buf);
 }
 
 // ---- Settings Dialog ----

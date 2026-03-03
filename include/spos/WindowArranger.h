@@ -21,6 +21,10 @@ public:
     static bool TileWindowsOnMonitor(HMONITOR hMonitor, bool horizontal = true);
     static bool TileWindowsAllMonitors(bool horizontal = true);
 
+    // Tile/cascade specific windows
+    static bool TileWindows(const std::vector<HWND>& windows, HMONITOR hMonitor, bool horizontal = true);
+    static bool CascadeWindows(const std::vector<HWND>& windows, HMONITOR hMonitor);
+
     // Cascade windows
     static bool CascadeWindowsOnMonitor(HMONITOR hMonitor);
 

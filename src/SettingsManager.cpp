@@ -39,6 +39,7 @@ void SettingsManager::Load() {
         m_settings.restoreShowState = j.value("restoreShowState", true);
         m_settings.autoRefresh = j.value("autoRefresh", false);
         m_settings.autoRefreshSeconds = j.value("autoRefreshSeconds", 5);
+        m_settings.confirmCenterAction = j.value("confirmCenterAction", true);
         if (m_settings.autoRefreshSeconds < 2) m_settings.autoRefreshSeconds = 2;
 
         if (j.contains("hideExcludedExes") && j["hideExcludedExes"].is_array()) {
@@ -102,6 +103,7 @@ void SettingsManager::Save() {
     j["restoreShowState"] = m_settings.restoreShowState;
     j["autoRefresh"] = m_settings.autoRefresh;
     j["autoRefreshSeconds"] = m_settings.autoRefreshSeconds;
+    j["confirmCenterAction"] = m_settings.confirmCenterAction;
 
     j["hideExcludedExes"] = nlohmann::json::array();
     for (const auto& ex : m_settings.hideExcludedExes) {

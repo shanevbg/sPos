@@ -155,6 +155,35 @@ bool WindowArranger::TileWindowsAllMonitors(bool horizontal) {
     return anySuccess;
 }
 
+bool WindowArranger::TileWindows(const std::vector<HWND>& windows, HMONITOR hMonitor, bool horizontal) {
+    if (windows.empty()) return false;
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMonitor, &mi)) return false;
+
+    UINT flags = horizontal ? MDITILE_HORIZONTAL : MDITILE_VERTICAL;
+    auto copy = windows;
+    WORD count = (WORD)copy.size();
+    WORD result = ::TileWindows(nullptr, flags, &mi.rcWork, count, copy.data());
+    LOG_INFO(L"Tiled %d checked windows on monitor (%s)", count, horizontal ? L"horizontal" : L"vertical");
+    return result != 0;
+}
+
+bool WindowArranger::CascadeWindows(const std::vector<HWND>& windows, HMONITOR hMonitor) {
+    if (windows.empty()) return false;
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMonitor, &mi)) return false;
+
+    auto copy = windows;
+    WORD count = (WORD)copy.size();
+    WORD result = ::CascadeWindows(nullptr, MDITILE_ZORDER, &mi.rcWork, count, copy.data());
+    LOG_INFO(L"Cascaded %d checked windows on monitor", count);
+    return result != 0;
+}
+
 bool WindowArranger::CascadeWindowsOnMonitor(HMONITOR hMonitor) {
     auto windows = GetWindowsOnMonitor(hMonitor);
     if (windows.empty()) return false;

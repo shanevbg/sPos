@@ -33,6 +33,9 @@ struct AppSettings {
     bool autoRefresh = false;
     int autoRefreshSeconds = 5;
 
+    // Show confirmation prompt before center/resize actions
+    bool confirmCenterAction = true;
+
     // Executables excluded from hide during profile restore
     // (some apps like Chrome can't recover from being hidden)
     std::vector<std::wstring> hideExcludedExes;
