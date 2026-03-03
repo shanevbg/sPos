@@ -1878,6 +1878,12 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
 
                 if (id == IDOK) EndDialog(hDlg, IDOK);
             } else if (id == 206) { // Profiles...
+                if (IsIconic(data->targetWnd)) {
+                    MessageBoxW(hDlg, L"Cannot save a minimized window (position data is unreliable).",
+                        L"sPos", MB_OK | MB_ICONWARNING);
+                    return TRUE;
+                }
+
                 // Read current values from fields
                 wchar_t xBuf[16] = {}, yBuf[16] = {};
                 GetDlgItemTextW(hDlg, 201, xBuf, 16);
@@ -2100,6 +2106,12 @@ void MainWindow::DoSaveWindowToProfile(int index) {
     if (!IsWindow(entry.hWnd)) {
         MessageBoxW(m_hWnd, L"This window no longer exists.", L"sPos", MB_OK | MB_ICONWARNING);
         PopulateWindowList();
+        return;
+    }
+
+    if (IsIconic(entry.hWnd)) {
+        MessageBoxW(m_hWnd, L"Cannot save a minimized window (position data is unreliable).",
+            L"sPos", MB_OK | MB_ICONWARNING);
         return;
     }
 
