@@ -177,7 +177,7 @@ ProfileData ProfileManager::CaptureCurrentState(const std::wstring& profileName,
     int zOrder = 0;
 
     for (HWND hWnd : windowHandles) {
-        if (!IsWindow(hWnd)) continue;
+        if (!IsWindow(hWnd) || IsIconic(hWnd)) continue;
 
         auto winInfo = WindowEnumerator::GetWindowInfo(hWnd);
 
