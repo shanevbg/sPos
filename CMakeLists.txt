@@ -33,6 +33,7 @@ set(SPOS_SOURCES
     src/HotkeyManager.cpp
     src/PersistentPositioner.cpp
     src/AppLauncher.cpp
+    src/LaunchStatusDialog.cpp
 )
 
 set(SPOS_HEADERS
@@ -51,6 +52,7 @@ set(SPOS_HEADERS
     include/spos/HotkeyManager.h
     include/spos/PersistentPositioner.h
     include/spos/AppLauncher.h
+    include/spos/LaunchStatusDialog.h
 )
 
 add_executable(sPos WIN32

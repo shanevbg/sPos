@@ -10,6 +10,7 @@
 #include "spos/HotkeyManager.h"
 #include "spos/PersistentPositioner.h"
 #include "spos/AppLauncher.h"
+#include "spos/LaunchStatusDialog.h"
 
 App& App::Instance() {
     static App instance;
@@ -159,6 +160,7 @@ void App::Shutdown() {
         m_settingsManager->Save();
     }
 
+    m_launchStatusDlg.reset();
     m_appLauncher.reset();
     m_persistentPositioner.reset();
     m_hotkeyManager.reset();
@@ -248,6 +250,15 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                                     entries.push_back(std::move(e));
                                 }
                                 app->m_appLauncher->StartLaunch(hWnd, std::move(entries));
+
+                                // Show launch status dialog
+                                if (!app->m_launchStatusDlg)
+                                    app->m_launchStatusDlg = std::make_unique<LaunchStatusDialog>();
+                                app->m_launchStatusDlg->Show(hWnd, lastProfile,
+                                    app->m_appLauncher.get(), false,
+                                    GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+                                    GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+                                    GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT));
                             }
                         }
                     }
@@ -300,6 +311,15 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                                     entries.push_back(std::move(e));
                                 }
                                 app->m_appLauncher->StartLaunch(hWnd, std::move(entries));
+
+                                // Show launch status dialog
+                                if (!app->m_launchStatusDlg)
+                                    app->m_launchStatusDlg = std::make_unique<LaunchStatusDialog>();
+                                app->m_launchStatusDlg->Show(hWnd, names[idx],
+                                    app->m_appLauncher.get(), false,
+                                    GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+                                    GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+                                    GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT));
                             }
                         }
                     }
@@ -345,6 +365,11 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                     }
                 }
             }
+            // Update launch status dialog
+            if (app->m_launchStatusDlg && app->m_launchStatusDlg->IsVisible()) {
+                auto& entry = app->m_appLauncher->GetEntry(idx);
+                app->m_launchStatusDlg->UpdateAppStatus(idx, status, entry.statusMessage);
+            }
             return 0;
         }
 
@@ -361,6 +386,10 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                         L"Launched %d app(s), %d failed", found, failed);
                     app->m_trayIcon->ShowBalloonNotification(L"sPos", notif);
                 }
+            }
+            // Notify launch status dialog
+            if (app && app->m_launchStatusDlg && app->m_launchStatusDlg->IsVisible()) {
+                app->m_launchStatusDlg->SetAllDone();
             }
             return 0;
         }

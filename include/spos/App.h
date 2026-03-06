@@ -10,6 +10,7 @@ class SettingsManager;
 class HotkeyManager;
 class PersistentPositioner;
 class AppLauncher;
+class LaunchStatusDialog;
 
 class App {
 public:
@@ -45,6 +46,7 @@ private:
     std::unique_ptr<HotkeyManager> m_hotkeyManager;
     std::unique_ptr<PersistentPositioner> m_persistentPositioner;
     std::unique_ptr<AppLauncher> m_appLauncher;
+    std::unique_ptr<LaunchStatusDialog> m_launchStatusDlg;
 
     static LRESULT CALLBACK HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };
