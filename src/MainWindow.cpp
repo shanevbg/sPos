@@ -42,6 +42,7 @@ static constexpr int MW_CHK_NOTIFICATIONS = 2023;
 static constexpr int MW_BTN_UNHIDE = 2024;
 static constexpr int MW_BTN_UNCHECK_ALL = 2025;
 static constexpr int MW_BTN_REHIDE = 2026;
+static constexpr int MW_BTN_EDIT_PROFILE = 2027;
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE (attribute 20, available Win10 1809+)
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -223,6 +224,7 @@ void MainWindow::CreateControls() {
     m_hBtnLoadProfile = makeBtn(MW_BTN_LOAD, L"Load");
     m_hBtnDeleteProfile = makeBtn(MW_BTN_DELETE, L"Delete");
     m_hBtnRenameProfile = makeBtn(MW_BTN_RENAME, L"Rename");
+    m_hBtnEditProfile = makeBtn(MW_BTN_EDIT_PROFILE, L"Edit...");
     m_hBtnTileH = makeBtn(MW_BTN_TILE_H, L"Tile H");
     m_hBtnTileV = makeBtn(MW_BTN_TILE_V, L"Tile V");
     m_hBtnCascade = makeBtn(MW_BTN_CASCADE, L"Cascade");
@@ -583,6 +585,7 @@ void MainWindow::ApplyTheme() {
     invalidBtn(m_hBtnLoadProfile);
     invalidBtn(m_hBtnDeleteProfile);
     invalidBtn(m_hBtnRenameProfile);
+    invalidBtn(m_hBtnEditProfile);
     invalidBtn(m_hBtnTileH);
     invalidBtn(m_hBtnTileV);
     invalidBtn(m_hBtnCascade);
@@ -834,6 +837,7 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
         case MW_BTN_LOAD:    DoLoadProfile(); break;
         case MW_BTN_DELETE:  DoDeleteProfile(); break;
         case MW_BTN_RENAME:  DoRenameProfile(); break;
+        case MW_BTN_EDIT_PROFILE: DoEditProfile(); break;
 
         case MW_BTN_TILE_H:
         case MW_BTN_TILE_V: {
@@ -1241,6 +1245,7 @@ void MainWindow::OnDpiChanged(UINT dpi, const RECT* pRect) {
     setFont(m_hBtnLoadProfile);
     setFont(m_hBtnDeleteProfile);
     setFont(m_hBtnRenameProfile);
+    setFont(m_hBtnEditProfile);
     setFont(m_hBtnTileH);
     setFont(m_hBtnTileV);
     setFont(m_hBtnCascade);
@@ -1461,6 +1466,8 @@ void MainWindow::DoRenameProfile() {
             L"sPos", MB_OK | MB_ICONWARNING);
     }
 }
+
+// DoEditProfile() is defined after the Profile Edit Dialog section (uses ProfileEditData)
 
 // ---- Save to Profile Dialog ----
 
@@ -1825,6 +1832,1275 @@ static bool ShowLoadFromProfileDialog(HWND hParent, LoadFromProfileDlgData& data
         reinterpret_cast<LPARAM>(&data));
 
     return data.selectedIndex >= 0;
+}
+
+// ---- Profile Edit Dialog ----
+
+// Forward-declared structs for cross-referencing dialog functions in this section.
+// Full definitions follow below, before the dialog procs that use them.
+
+struct AddWindowPickerData {
+    std::vector<WindowInfo> activeWindows;
+    int selectedIndex = -1;
+    SavedWindowState capturedState;
+    bool confirmed = false;
+    // Theme
+    bool isDark = false;
+    COLORREF clrBg = 0;
+    COLORREF clrText = 0;
+    COLORREF clrListBg = 0;
+    COLORREF clrListText = 0;
+    COLORREF clrBtnFace = 0;
+    COLORREF clrBtnText = 0;
+    HBRUSH hBrBg = nullptr;
+    HBRUSH hBrEdit = nullptr;
+};
+
+struct WindowSettingsData {
+    SavedWindowState* windowState = nullptr;  // Pointer for in-place modification
+    std::wstring exePath;                     // Display only
+    bool confirmed = false;
+    bool applyToOtherProfiles = false;
+    std::vector<int> selectedProfileIndices;
+    std::vector<std::wstring> profileNames;   // Profiles containing this window
+    // Theme
+    bool isDark = false;
+    COLORREF clrBg = 0;
+    COLORREF clrText = 0;
+    COLORREF clrListBg = 0;
+    COLORREF clrListText = 0;
+    COLORREF clrBtnFace = 0;
+    COLORREF clrBtnText = 0;
+    HBRUSH hBrBg = nullptr;
+    HBRUSH hBrEdit = nullptr;
+    HBRUSH hBrRecommend = nullptr;
+};
+
+static bool ShowAddWindowDialog(HWND hParent, AddWindowPickerData& data);
+static bool ShowWindowSettingsDialog(HWND hParent, WindowSettingsData& data);
+
+struct ProfileEditData {
+    ProfileData profile;      // Working copy
+    std::wstring originalName;
+    bool confirmed = false;
+    bool modified = false;
+    // Theme
+    bool isDark = false;
+    COLORREF clrBg = 0;
+    COLORREF clrText = 0;
+    COLORREF clrListBg = 0;
+    COLORREF clrListText = 0;
+    COLORREF clrBtnFace = 0;
+    COLORREF clrBtnText = 0;
+    HBRUSH hBrBg = nullptr;
+    HBRUSH hBrEdit = nullptr;
+};
+
+// Profile Edit control IDs
+static constexpr WORD IDC_PE_LIST     = 601;
+static constexpr WORD IDC_PE_DESC     = 602;
+static constexpr WORD IDC_PE_ADD      = 603;
+static constexpr WORD IDC_PE_EDIT     = 604;
+static constexpr WORD IDC_PE_SETTINGS = 605;
+static constexpr WORD IDC_PE_REMOVE   = 606;
+static constexpr WORD IDC_PE_APPLY    = 607;
+
+static void RefreshProfileEditListView(HWND hList, ProfileEditData* data) {
+    ListView_DeleteAllItems(hList);
+    for (int i = 0; i < (int)data->profile.windows.size(); ++i) {
+        const auto& w = data->profile.windows[i];
+
+        // Exe column: just the filename
+        std::wstring exeName = w.exePath;
+        auto pos = exeName.find_last_of(L"\\/");
+        if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT;
+        item.iItem = i;
+        item.pszText = (LPWSTR)exeName.c_str();
+        ListView_InsertItem(hList, &item);
+
+        // Title column
+        std::wstring title = w.windowTitle;
+        if (title.length() > 35) title = title.substr(0, 32) + L"...";
+        ListView_SetItemText(hList, i, 1, (LPWSTR)title.c_str());
+
+        // Position column
+        wchar_t posBuf[48];
+        _snwprintf_s(posBuf, _countof(posBuf), _TRUNCATE, L"%d,%d %dx%d",
+            w.normalRect.x, w.normalRect.y, w.normalRect.width, w.normalRect.height);
+        ListView_SetItemText(hList, i, 2, (LPWSTR)posBuf);
+
+        // Match Mode column
+        const wchar_t* modeStr = L"Exact";
+        switch (w.titleMatchMode) {
+            case TitleMatchMode::Contains: modeStr = L"Contains"; break;
+            case TitleMatchMode::Ignore:   modeStr = L"Ignore"; break;
+            case TitleMatchMode::Pattern:  modeStr = L"Pattern"; break;
+            default: break;
+        }
+        ListView_SetItemText(hList, i, 3, (LPWSTR)modeStr);
+    }
+}
+
+static INT_PTR CALLBACK ProfileEditDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    ProfileEditData* data = reinterpret_cast<ProfileEditData*>(
+        GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+
+    switch (msg) {
+        case WM_INITDIALOG: {
+            data = reinterpret_cast<ProfileEditData*>(lParam);
+            SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)data);
+
+            // Set title
+            std::wstring dlgTitle = L"Edit Profile: " + data->originalName;
+            SetWindowTextW(hDlg, dlgTitle.c_str());
+
+            // Set description edit text
+            SetDlgItemTextW(hDlg, IDC_PE_DESC, data->profile.description.c_str());
+
+            // Create ListView dynamically
+            HWND hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
+                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS,
+                10, 38, 360, 170,
+                hDlg, (HMENU)(INT_PTR)IDC_PE_LIST, GetModuleHandleW(nullptr), nullptr);
+            ListView_SetExtendedListViewStyle(hList,
+                LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
+
+            // Columns
+            LVCOLUMNW col = {};
+            col.mask = LVCF_TEXT | LVCF_WIDTH;
+            col.cx = 90; col.pszText = (LPWSTR)L"Exe";
+            ListView_InsertColumn(hList, 0, &col);
+            col.cx = 110; col.pszText = (LPWSTR)L"Title";
+            ListView_InsertColumn(hList, 1, &col);
+            col.cx = 90; col.pszText = (LPWSTR)L"Position (x,y wxh)";
+            ListView_InsertColumn(hList, 2, &col);
+            col.cx = 68; col.pszText = (LPWSTR)L"Match Mode";
+            ListView_InsertColumn(hList, 3, &col);
+
+            // Populate
+            RefreshProfileEditListView(hList, data);
+
+            // Apply dark theme
+            if (data->isDark) {
+                BOOL useDark = TRUE;
+                DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
+                data->hBrBg = CreateSolidBrush(data->clrBg);
+                data->hBrEdit = CreateSolidBrush(data->clrListBg);
+                SetWindowTheme(hList, L"DarkMode_Explorer", nullptr);
+                ListView_SetBkColor(hList, data->clrListBg);
+                ListView_SetTextColor(hList, data->clrListText);
+                ListView_SetTextBkColor(hList, data->clrListBg);
+            }
+
+            return TRUE;
+        }
+
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrText);
+                SetBkColor(hdc, data->clrBg);
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_CTLCOLOREDIT: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrListText);
+                SetBkColor(hdc, data->clrListBg);
+                return (INT_PTR)data->hBrEdit;
+            }
+            break;
+        }
+
+        case WM_CTLCOLORDLG: {
+            if (data && data->isDark) {
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_DRAWITEM: {
+            if (!data || !data->isDark) break;
+            auto* pDIS = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (pDIS->CtlType != ODT_BUTTON) break;
+
+            HDC hdc = pDIS->hDC;
+            RECT rc = pDIS->rcItem;
+            HBRUSH hBr = CreateSolidBrush(data->clrBtnFace);
+            FillRect(hdc, &rc, hBr);
+            DeleteObject(hBr);
+
+            HPEN hPen = CreatePen(PS_SOLID, 1, data->clrText);
+            HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
+            HBRUSH hOldBr = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(hdc, hOldBr);
+            SelectObject(hdc, hOldPen);
+            DeleteObject(hPen);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, data->clrBtnText);
+            wchar_t text[64] = {};
+            GetWindowTextW(pDIS->hwndItem, text, 64);
+            DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+
+        case WM_COMMAND: {
+            WORD id = LOWORD(wParam);
+
+            if (id == IDC_PE_ADD) {
+                // Show Add Window Picker
+                AddWindowPickerData awpData;
+                awpData.activeWindows = WindowEnumerator::EnumerateWindows();
+                awpData.isDark = data->isDark;
+                awpData.clrBg = data->clrBg;
+                awpData.clrText = data->clrText;
+                awpData.clrListBg = data->clrListBg;
+                awpData.clrListText = data->clrListText;
+                awpData.clrBtnFace = data->clrBtnFace;
+                awpData.clrBtnText = data->clrBtnText;
+
+                if (ShowAddWindowDialog(hDlg, awpData)) {
+                    data->profile.windows.push_back(awpData.capturedState);
+                    data->modified = true;
+                    HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
+                    RefreshProfileEditListView(hList, data);
+                }
+                return TRUE;
+            }
+
+            if (id == IDC_PE_EDIT) {
+                // Edit position of selected item via a mini 4-field dialog
+                HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
+                int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+                if (sel < 0 || sel >= (int)data->profile.windows.size()) {
+                    MessageBoxW(hDlg, L"Please select a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+
+                auto& w = data->profile.windows[sel];
+
+                // Build a mini position-edit dialog in-memory
+                alignas(DWORD) BYTE miniBuf[1024] = {};
+                BYTE* mp = miniBuf;
+
+                auto* miniDlg = reinterpret_cast<DLGTEMPLATE*>(mp);
+                miniDlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+                miniDlg->cdit = 10; // 4 labels + 4 edits + OK + Cancel
+                miniDlg->cx = 180; miniDlg->cy = 80;
+                mp += sizeof(DLGTEMPLATE);
+
+                *reinterpret_cast<WORD*>(mp) = 0; mp += sizeof(WORD);
+                *reinterpret_cast<WORD*>(mp) = 0; mp += sizeof(WORD);
+
+                auto miniWriteStr = [&](const wchar_t* s) {
+                    size_t len = wcslen(s) + 1;
+                    memcpy(mp, s, len * sizeof(wchar_t));
+                    mp += len * sizeof(wchar_t);
+                };
+                miniWriteStr(L"Edit Position");
+
+                mp = (BYTE*)(((ULONG_PTR)mp + 3) & ~3);
+
+                auto miniAddItem = [&](DWORD style, short x, short y, short cx, short cy, WORD mid, const wchar_t* cls, const wchar_t* text) {
+                    auto* mitem = reinterpret_cast<DLGITEMTEMPLATE*>(mp);
+                    mitem->style = style | WS_CHILD | WS_VISIBLE;
+                    mitem->x = x; mitem->y = y; mitem->cx = cx; mitem->cy = cy;
+                    mitem->id = mid;
+                    mp += sizeof(DLGITEMTEMPLATE);
+                    miniWriteStr(cls);
+                    miniWriteStr(text);
+                    *reinterpret_cast<WORD*>(mp) = 0; mp += sizeof(WORD);
+                    mp = (BYTE*)(((ULONG_PTR)mp + 3) & ~3);
+                };
+
+                // Labels and edits for X, Y, W, H
+                miniAddItem(SS_RIGHT, 4, 10, 14, 10, 0xFFFF, L"STATIC", L"X:");
+                miniAddItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 20, 8, 40, 14, 501, L"EDIT", L"");
+                miniAddItem(SS_RIGHT, 68, 10, 14, 10, 0xFFFF, L"STATIC", L"Y:");
+                miniAddItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 84, 8, 40, 14, 502, L"EDIT", L"");
+                miniAddItem(SS_RIGHT, 4, 30, 14, 10, 0xFFFF, L"STATIC", L"W:");
+                miniAddItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 20, 28, 40, 14, 503, L"EDIT", L"");
+                miniAddItem(SS_RIGHT, 68, 30, 14, 10, 0xFFFF, L"STATIC", L"H:");
+                miniAddItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 84, 28, 40, 14, 504, L"EDIT", L"");
+
+                miniAddItem(BS_DEFPUSHBUTTON | WS_TABSTOP, 80, 56, 42, 14, IDOK, L"BUTTON", L"OK");
+                miniAddItem(BS_PUSHBUTTON | WS_TABSTOP, 128, 56, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+
+                struct MiniPosData {
+                    int x, y, width, height;
+                    bool confirmed;
+                    bool isDark;
+                    COLORREF clrBg, clrText, clrListBg, clrListText;
+                    HBRUSH hBrBg, hBrEdit;
+                };
+                MiniPosData mpd = { w.normalRect.x, w.normalRect.y, w.normalRect.width, w.normalRect.height,
+                                    false, data->isDark, data->clrBg, data->clrText, data->clrListBg, data->clrListText,
+                                    nullptr, nullptr };
+
+                struct MiniPosDlg {
+                    static INT_PTR CALLBACK Proc(HWND hDlg2, UINT msg2, WPARAM wParam2, LPARAM lParam2) {
+                        MiniPosData* md = reinterpret_cast<MiniPosData*>(GetWindowLongPtrW(hDlg2, GWLP_USERDATA));
+                        switch (msg2) {
+                            case WM_INITDIALOG: {
+                                md = reinterpret_cast<MiniPosData*>(lParam2);
+                                SetWindowLongPtrW(hDlg2, GWLP_USERDATA, (LONG_PTR)md);
+                                wchar_t buf[16];
+                                _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", md->x);
+                                SetDlgItemTextW(hDlg2, 501, buf);
+                                _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", md->y);
+                                SetDlgItemTextW(hDlg2, 502, buf);
+                                SetDlgItemInt(hDlg2, 503, md->width, FALSE);
+                                SetDlgItemInt(hDlg2, 504, md->height, FALSE);
+                                if (md->isDark) {
+                                    BOOL dark = TRUE;
+                                    DwmSetWindowAttribute(hDlg2, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+                                    md->hBrBg = CreateSolidBrush(md->clrBg);
+                                    md->hBrEdit = CreateSolidBrush(md->clrListBg);
+                                }
+                                return TRUE;
+                            }
+                            case WM_CTLCOLORSTATIC:
+                            case WM_CTLCOLORBTN:
+                                if (md && md->isDark) {
+                                    HDC hdc = (HDC)wParam2;
+                                    SetTextColor(hdc, md->clrText);
+                                    SetBkColor(hdc, md->clrBg);
+                                    return (INT_PTR)md->hBrBg;
+                                }
+                                break;
+                            case WM_CTLCOLOREDIT:
+                                if (md && md->isDark) {
+                                    HDC hdc = (HDC)wParam2;
+                                    SetTextColor(hdc, md->clrListText);
+                                    SetBkColor(hdc, md->clrListBg);
+                                    return (INT_PTR)md->hBrEdit;
+                                }
+                                break;
+                            case WM_CTLCOLORDLG:
+                                if (md && md->isDark) return (INT_PTR)md->hBrBg;
+                                break;
+                            case WM_COMMAND: {
+                                WORD cid = LOWORD(wParam2);
+                                if (cid == IDOK) {
+                                    wchar_t xb[16] = {}, yb[16] = {};
+                                    GetDlgItemTextW(hDlg2, 501, xb, 16);
+                                    GetDlgItemTextW(hDlg2, 502, yb, 16);
+                                    BOOL okW, okH;
+                                    int nw = (int)GetDlgItemInt(hDlg2, 503, &okW, FALSE);
+                                    int nh = (int)GetDlgItemInt(hDlg2, 504, &okH, FALSE);
+                                    if (xb[0] == L'\0' || yb[0] == L'\0' || !okW || !okH || nw <= 0 || nh <= 0) {
+                                        MessageBoxW(hDlg2, L"Please enter valid numeric values.", L"sPos", MB_OK | MB_ICONWARNING);
+                                        return TRUE;
+                                    }
+                                    md->x = _wtoi(xb);
+                                    md->y = _wtoi(yb);
+                                    md->width = nw;
+                                    md->height = nh;
+                                    md->confirmed = true;
+                                    EndDialog(hDlg2, IDOK);
+                                } else if (cid == IDCANCEL) {
+                                    EndDialog(hDlg2, IDCANCEL);
+                                }
+                                return TRUE;
+                            }
+                            case WM_CLOSE:
+                                EndDialog(hDlg2, IDCANCEL);
+                                return TRUE;
+                        }
+                        return FALSE;
+                    }
+                };
+
+                DialogBoxIndirectParamW(GetModuleHandleW(nullptr),
+                    reinterpret_cast<DLGTEMPLATE*>(miniBuf), hDlg,
+                    MiniPosDlg::Proc, reinterpret_cast<LPARAM>(&mpd));
+
+                if (mpd.confirmed) {
+                    w.normalRect.x = mpd.x;
+                    w.normalRect.y = mpd.y;
+                    w.normalRect.width = mpd.width;
+                    w.normalRect.height = mpd.height;
+                    data->modified = true;
+                    RefreshProfileEditListView(hList, data);
+                }
+                if (mpd.hBrBg) DeleteObject(mpd.hBrBg);
+                if (mpd.hBrEdit) DeleteObject(mpd.hBrEdit);
+                return TRUE;
+            }
+
+            if (id == IDC_PE_SETTINGS) {
+                HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
+                int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+                if (sel < 0 || sel >= (int)data->profile.windows.size()) {
+                    MessageBoxW(hDlg, L"Please select a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+
+                auto& w = data->profile.windows[sel];
+
+                WindowSettingsData wsData;
+                wsData.windowState = &w;
+                wsData.exePath = w.exePath;
+                wsData.isDark = data->isDark;
+                wsData.clrBg = data->clrBg;
+                wsData.clrText = data->clrText;
+                wsData.clrListBg = data->clrListBg;
+                wsData.clrListText = data->clrListText;
+                wsData.clrBtnFace = data->clrBtnFace;
+                wsData.clrBtnText = data->clrBtnText;
+
+                // Find other profiles containing this window
+                auto* pm = App::Instance().GetProfileManager();
+                if (pm) {
+                    auto matches = pm->FindProfilesForWindow(w.exePath, w.className, w.windowTitle);
+                    for (const auto& m : matches) {
+                        if (m.profileName != data->originalName) {
+                            wsData.profileNames.push_back(m.profileName);
+                        }
+                    }
+                }
+
+                if (ShowWindowSettingsDialog(hDlg, wsData)) {
+                    data->modified = true;
+                    RefreshProfileEditListView(hList, data);
+
+                    // Apply to other profiles if requested
+                    if (wsData.applyToOtherProfiles && pm) {
+                        for (int idx : wsData.selectedProfileIndices) {
+                            if (idx >= 0 && idx < (int)wsData.profileNames.size()) {
+                                pm->UpdateWindowInProfile(wsData.profileNames[idx], w);
+                            }
+                        }
+                    }
+                }
+                return TRUE;
+            }
+
+            if (id == IDC_PE_REMOVE) {
+                HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
+                int count = ListView_GetItemCount(hList);
+                // Collect checked indices in reverse order
+                std::vector<int> toRemove;
+                for (int i = 0; i < count; ++i) {
+                    if (ListView_GetCheckState(hList, i)) {
+                        toRemove.push_back(i);
+                    }
+                }
+                if (toRemove.empty()) {
+                    MessageBoxW(hDlg, L"No items checked for removal.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+                // Remove in reverse order to preserve indices
+                for (int i = (int)toRemove.size() - 1; i >= 0; --i) {
+                    int idx = toRemove[i];
+                    if (idx < (int)data->profile.windows.size()) {
+                        data->profile.windows.erase(data->profile.windows.begin() + idx);
+                    }
+                }
+                data->modified = true;
+                RefreshProfileEditListView(hList, data);
+                return TRUE;
+            }
+
+            if (id == IDC_PE_APPLY) {
+                // Read description
+                wchar_t descBuf[256] = {};
+                GetDlgItemTextW(hDlg, IDC_PE_DESC, descBuf, 256);
+                data->profile.description = descBuf;
+
+                auto* pm = App::Instance().GetProfileManager();
+                if (pm) {
+                    pm->SaveProfileData(data->originalName, data->profile);
+                    data->modified = false;
+                }
+                return TRUE;
+            }
+
+            if (id == IDOK) {
+                // Read description
+                wchar_t descBuf[256] = {};
+                GetDlgItemTextW(hDlg, IDC_PE_DESC, descBuf, 256);
+                data->profile.description = descBuf;
+
+                if (data->modified) {
+                    auto* pm = App::Instance().GetProfileManager();
+                    if (pm) {
+                        pm->SaveProfileData(data->originalName, data->profile);
+                    }
+                }
+                data->confirmed = true;
+                EndDialog(hDlg, IDOK);
+                return TRUE;
+            }
+
+            if (id == IDCANCEL) {
+                EndDialog(hDlg, IDCANCEL);
+                return TRUE;
+            }
+
+            return TRUE;
+        }
+
+        case WM_CLOSE:
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+
+        case WM_DESTROY:
+            if (data) {
+                if (data->hBrBg) { DeleteObject(data->hBrBg); data->hBrBg = nullptr; }
+                if (data->hBrEdit) { DeleteObject(data->hBrEdit); data->hBrEdit = nullptr; }
+            }
+            break;
+    }
+    return FALSE;
+}
+
+static bool ShowProfileEditDialog(HWND hParent, ProfileEditData& data) {
+    // Build in-memory dialog: desc label + desc edit + 6 buttons (Add, Edit, Settings, Remove, Apply, OK) + Cancel = 9 controls
+    // ListView is created dynamically in WM_INITDIALOG
+    alignas(DWORD) BYTE dlgBuf[2048] = {};
+    BYTE* p = dlgBuf;
+
+    auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
+    dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    dlg->cdit = 9;
+    dlg->cx = 380; dlg->cy = 280;
+    p += sizeof(DLGTEMPLATE);
+
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Menu
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Class
+
+    auto writeStr = [&](const wchar_t* s) {
+        size_t len = wcslen(s) + 1;
+        memcpy(p, s, len * sizeof(wchar_t));
+        p += len * sizeof(wchar_t);
+    };
+    writeStr(L"Edit Profile");
+
+    p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+
+    auto addItem = [&](DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* cls, const wchar_t* text) {
+        auto* item = reinterpret_cast<DLGITEMTEMPLATE*>(p);
+        item->style = style | WS_CHILD | WS_VISIBLE;
+        item->x = x; item->y = y; item->cx = cx; item->cy = cy;
+        item->id = id;
+        p += sizeof(DLGITEMTEMPLATE);
+        writeStr(cls);
+        writeStr(text);
+        *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD);
+        p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+    };
+
+    // Description label + edit
+    addItem(SS_LEFT, 8, 8, 50, 10, 0xFFFF, L"STATIC", L"Description:");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 62, 6, 308, 14, IDC_PE_DESC, L"EDIT", L"");
+
+    // Buttons below ListView area (y = 215)
+    DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
+    DWORD defBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
+
+    addItem(btnStyle, 8, 215, 58, 14, IDC_PE_ADD, L"BUTTON", L"Add Window");
+    addItem(btnStyle, 70, 215, 48, 14, IDC_PE_EDIT, L"BUTTON", L"Edit Pos");
+    addItem(btnStyle, 122, 215, 62, 14, IDC_PE_SETTINGS, L"BUTTON", L"Win Settings");
+    addItem(btnStyle, 188, 215, 62, 14, IDC_PE_REMOVE, L"BUTTON", L"Remove Checked");
+
+    // Bottom buttons
+    addItem(btnStyle, 242, 258, 42, 14, IDC_PE_APPLY, L"BUTTON", L"Apply");
+    addItem(defBtnStyle, 290, 258, 42, 14, IDOK, L"BUTTON", L"OK");
+    addItem(btnStyle, 338, 258, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+
+    data.confirmed = false;
+    data.modified = false;
+    DialogBoxIndirectParamW(GetModuleHandleW(nullptr),
+        reinterpret_cast<DLGTEMPLATE*>(dlgBuf), hParent, ProfileEditDlgProc,
+        reinterpret_cast<LPARAM>(&data));
+
+    return data.confirmed;
+}
+
+void MainWindow::DoEditProfile() {
+    int sel = ListView_GetNextItem(m_hListProfiles, -1, LVNI_SELECTED);
+    if (sel < 0) return;
+
+    auto* pm = App::Instance().GetProfileManager();
+    if (!pm) return;
+
+    auto names = pm->GetProfileNames();
+    if (sel >= (int)names.size()) return;
+
+    const ProfileData* profile = pm->GetProfile(names[sel]);
+    if (!profile) return;
+
+    ProfileEditData data;
+    data.profile = *profile;
+    data.originalName = profile->name;
+    data.isDark = m_isDarkEffective;
+    data.clrBg = m_clrBg;
+    data.clrText = m_clrText;
+    data.clrListBg = m_clrListBg;
+    data.clrListText = m_clrListText;
+    data.clrBtnFace = m_clrBtnFace;
+    data.clrBtnText = m_clrBtnText;
+
+    if (ShowProfileEditDialog(m_hWnd, data)) {
+        PopulateProfileList();
+        UpdateStatusBar();
+    }
+}
+
+// ---- Add Window Picker Dialog ----
+
+static constexpr WORD IDC_AWP_LIST = 651;
+
+static INT_PTR CALLBACK AddWindowPickerDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    AddWindowPickerData* data = reinterpret_cast<AddWindowPickerData*>(
+        GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+
+    switch (msg) {
+        case WM_INITDIALOG: {
+            data = reinterpret_cast<AddWindowPickerData*>(lParam);
+            SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)data);
+
+            // Create ListView dynamically
+            HWND hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
+                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                10, 24, 320, 160,
+                hDlg, (HMENU)(INT_PTR)IDC_AWP_LIST, GetModuleHandleW(nullptr), nullptr);
+            ListView_SetExtendedListViewStyle(hList, LVS_EX_FULLROWSELECT);
+
+            // Columns
+            LVCOLUMNW col = {};
+            col.mask = LVCF_TEXT | LVCF_WIDTH;
+            col.cx = 100; col.pszText = (LPWSTR)L"Exe";
+            ListView_InsertColumn(hList, 0, &col);
+            col.cx = 140; col.pszText = (LPWSTR)L"Title";
+            ListView_InsertColumn(hList, 1, &col);
+            col.cx = 76; col.pszText = (LPWSTR)L"Class";
+            ListView_InsertColumn(hList, 2, &col);
+
+            // Populate
+            for (int i = 0; i < (int)data->activeWindows.size(); ++i) {
+                const auto& wi = data->activeWindows[i];
+
+                std::wstring exeName = wi.exePath;
+                auto pos = exeName.find_last_of(L"\\/");
+                if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+
+                LVITEMW item = {};
+                item.mask = LVIF_TEXT;
+                item.iItem = i;
+                item.pszText = (LPWSTR)exeName.c_str();
+                ListView_InsertItem(hList, &item);
+
+                std::wstring title = wi.title;
+                if (title.length() > 40) title = title.substr(0, 37) + L"...";
+                ListView_SetItemText(hList, i, 1, (LPWSTR)title.c_str());
+
+                std::wstring cls = wi.className;
+                if (cls.length() > 25) cls = cls.substr(0, 22) + L"...";
+                ListView_SetItemText(hList, i, 2, (LPWSTR)cls.c_str());
+            }
+
+            // Select first
+            if (!data->activeWindows.empty()) {
+                ListView_SetItemState(hList, 0, LVIS_SELECTED | LVIS_FOCUSED,
+                                      LVIS_SELECTED | LVIS_FOCUSED);
+            }
+
+            // Dark theme
+            if (data->isDark) {
+                BOOL useDark = TRUE;
+                DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
+                data->hBrBg = CreateSolidBrush(data->clrBg);
+                data->hBrEdit = CreateSolidBrush(data->clrListBg);
+                SetWindowTheme(hList, L"DarkMode_Explorer", nullptr);
+                ListView_SetBkColor(hList, data->clrListBg);
+                ListView_SetTextColor(hList, data->clrListText);
+                ListView_SetTextBkColor(hList, data->clrListBg);
+            }
+
+            return TRUE;
+        }
+
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrText);
+                SetBkColor(hdc, data->clrBg);
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_CTLCOLORDLG: {
+            if (data && data->isDark) {
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_DRAWITEM: {
+            if (!data || !data->isDark) break;
+            auto* pDIS = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (pDIS->CtlType != ODT_BUTTON) break;
+
+            HDC hdc = pDIS->hDC;
+            RECT rc = pDIS->rcItem;
+            HBRUSH hBr = CreateSolidBrush(data->clrBtnFace);
+            FillRect(hdc, &rc, hBr);
+            DeleteObject(hBr);
+
+            HPEN hPen = CreatePen(PS_SOLID, 1, data->clrText);
+            HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
+            HBRUSH hOldBr = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(hdc, hOldBr);
+            SelectObject(hdc, hOldPen);
+            DeleteObject(hPen);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, data->clrBtnText);
+            wchar_t text[64] = {};
+            GetWindowTextW(pDIS->hwndItem, text, 64);
+            DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+
+        case WM_COMMAND: {
+            WORD id = LOWORD(wParam);
+            if (id == IDOK) {
+                HWND hList = GetDlgItem(hDlg, IDC_AWP_LIST);
+                int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+                if (sel < 0 || sel >= (int)data->activeWindows.size()) {
+                    MessageBoxW(hDlg, L"Please select a window.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+                data->selectedIndex = sel;
+
+                // Capture the window state
+                const auto& wi = data->activeWindows[sel];
+                SavedWindowState& st = data->capturedState;
+                st.exePath = wi.exePath;
+                st.windowTitle = wi.title;
+                st.className = wi.className;
+                st.processId = wi.processId;
+
+                // Get geometry
+                RECT wr = {};
+                GetWindowRect(wi.hWnd, &wr);
+                st.normalRect.x = wr.left;
+                st.normalRect.y = wr.top;
+                st.normalRect.width = wr.right - wr.left;
+                st.normalRect.height = wr.bottom - wr.top;
+
+                // Show state
+                WINDOWPLACEMENT wp = {};
+                wp.length = sizeof(wp);
+                GetWindowPlacement(wi.hWnd, &wp);
+                switch (wp.showCmd) {
+                    case SW_SHOWMAXIMIZED: st.showState = WindowShowState::Maximized; break;
+                    case SW_SHOWMINIMIZED: st.showState = WindowShowState::Minimized; break;
+                    default: st.showState = WindowShowState::Normal; break;
+                }
+
+                // Monitor info
+                HMONITOR hMon = MonitorFromWindow(wi.hWnd, MONITOR_DEFAULTTONEAREST);
+                MONITORINFOEXW mi = {};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(hMon, &mi)) {
+                    st.monitorDeviceName = mi.szDevice;
+                    st.monitorWorkArea.x = mi.rcWork.left;
+                    st.monitorWorkArea.y = mi.rcWork.top;
+                    st.monitorWorkArea.width = mi.rcWork.right - mi.rcWork.left;
+                    st.monitorWorkArea.height = mi.rcWork.bottom - mi.rcWork.top;
+                }
+
+                // DPI
+                using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+                static auto pGetDpiForWindow = (GetDpiForWindowFn)GetProcAddress(
+                    GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+                st.dpiAtSave = pGetDpiForWindow ? pGetDpiForWindow(wi.hWnd) : 96;
+
+                data->confirmed = true;
+                EndDialog(hDlg, IDOK);
+            } else if (id == IDCANCEL) {
+                EndDialog(hDlg, IDCANCEL);
+            }
+            return TRUE;
+        }
+
+        case WM_CLOSE:
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+
+        case WM_DESTROY:
+            if (data) {
+                if (data->hBrBg) { DeleteObject(data->hBrBg); data->hBrBg = nullptr; }
+                if (data->hBrEdit) { DeleteObject(data->hBrEdit); data->hBrEdit = nullptr; }
+            }
+            break;
+    }
+    return FALSE;
+}
+
+static bool ShowAddWindowDialog(HWND hParent, AddWindowPickerData& data) {
+    // Build in-memory dialog: 1 info label + OK + Cancel = 3 controls
+    // ListView created dynamically in WM_INITDIALOG
+    alignas(DWORD) BYTE dlgBuf[1024] = {};
+    BYTE* p = dlgBuf;
+
+    auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
+    dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    dlg->cdit = 3;
+    dlg->cx = 340; dlg->cy = 220;
+    p += sizeof(DLGTEMPLATE);
+
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Menu
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Class
+
+    auto writeStr = [&](const wchar_t* s) {
+        size_t len = wcslen(s) + 1;
+        memcpy(p, s, len * sizeof(wchar_t));
+        p += len * sizeof(wchar_t);
+    };
+    writeStr(L"Add Window to Profile");
+
+    p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+
+    auto addItem = [&](DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* cls, const wchar_t* text) {
+        auto* item = reinterpret_cast<DLGITEMTEMPLATE*>(p);
+        item->style = style | WS_CHILD | WS_VISIBLE;
+        item->x = x; item->y = y; item->cx = cx; item->cy = cy;
+        item->id = id;
+        p += sizeof(DLGITEMTEMPLATE);
+        writeStr(cls);
+        writeStr(text);
+        *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD);
+        p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+    };
+
+    // Info label
+    addItem(SS_LEFT, 8, 6, 300, 10, 650, L"STATIC", L"Select a window to add:");
+
+    // OK / Cancel
+    DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
+    DWORD cancelStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
+    addItem(btnStyle, 238, 198, 42, 14, IDOK, L"BUTTON", L"Add");
+    addItem(cancelStyle, 286, 198, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+
+    data.confirmed = false;
+    DialogBoxIndirectParamW(GetModuleHandleW(nullptr),
+        reinterpret_cast<DLGTEMPLATE*>(dlgBuf), hParent, AddWindowPickerDlgProc,
+        reinterpret_cast<LPARAM>(&data));
+
+    return data.confirmed;
+}
+
+// ---- Window Settings Dialog ----
+
+// Window Settings control IDs
+static constexpr WORD IDC_WS_MATCH_MODE      = 701;
+static constexpr WORD IDC_WS_PATTERN         = 702;
+static constexpr WORD IDC_WS_VOLATILE        = 703;
+static constexpr WORD IDC_WS_PERSIST_MODE    = 704;
+static constexpr WORD IDC_WS_RECOMMEND_LABEL = 705;
+static constexpr WORD IDC_WS_APPLY_OTHERS    = 706;
+static constexpr WORD IDC_WS_PROFILE_LIST    = 707;
+static constexpr WORD IDC_WS_CLI_ARGS        = 708;
+static constexpr WORD IDC_WS_ADMIN           = 709;
+static constexpr WORD IDC_WS_MOVE_EXISTING   = 711;
+
+static INT_PTR CALLBACK WindowSettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    WindowSettingsData* data = reinterpret_cast<WindowSettingsData*>(
+        GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+
+    switch (msg) {
+        case WM_INITDIALOG: {
+            data = reinterpret_cast<WindowSettingsData*>(lParam);
+            SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)data);
+
+            auto* ws = data->windowState;
+
+            // Set exe display
+            std::wstring exeName = data->exePath;
+            auto pos = exeName.find_last_of(L"\\/");
+            if (pos != std::wstring::npos) exeName = exeName.substr(pos + 1);
+            SetDlgItemTextW(hDlg, 710, exeName.c_str());
+
+            // Match mode combo
+            HWND hMatchCombo = GetDlgItem(hDlg, IDC_WS_MATCH_MODE);
+            SendMessageW(hMatchCombo, CB_ADDSTRING, 0, (LPARAM)L"Exact");
+            SendMessageW(hMatchCombo, CB_ADDSTRING, 0, (LPARAM)L"Contains");
+            SendMessageW(hMatchCombo, CB_ADDSTRING, 0, (LPARAM)L"Ignore");
+            SendMessageW(hMatchCombo, CB_ADDSTRING, 0, (LPARAM)L"Pattern");
+            SendMessageW(hMatchCombo, CB_SETCURSEL, (WPARAM)ws->titleMatchMode, 0);
+
+            // Pattern field
+            SetDlgItemTextW(hDlg, IDC_WS_PATTERN, ws->titlePattern.c_str());
+            bool patternEnabled = (ws->titleMatchMode == TitleMatchMode::Contains ||
+                                   ws->titleMatchMode == TitleMatchMode::Pattern);
+            EnableWindow(GetDlgItem(hDlg, IDC_WS_PATTERN), patternEnabled ? TRUE : FALSE);
+
+            // Volatile checkbox
+            CheckDlgButton(hDlg, IDC_WS_VOLATILE, ws->isVolatile ? BST_CHECKED : BST_UNCHECKED);
+
+            // Persist mode combo
+            HWND hPersistCombo = GetDlgItem(hDlg, IDC_WS_PERSIST_MODE);
+            SendMessageW(hPersistCombo, CB_ADDSTRING, 0, (LPARAM)L"None");
+            SendMessageW(hPersistCombo, CB_ADDSTRING, 0, (LPARAM)L"WinEvent");
+            SendMessageW(hPersistCombo, CB_ADDSTRING, 0, (LPARAM)L"Polling");
+            SendMessageW(hPersistCombo, CB_SETCURSEL, (WPARAM)ws->persistMode, 0);
+
+            // Recommended label - show if volatile + WinEvent
+            bool showRecommend = ws->isVolatile && ws->persistMode == PersistMode::WinEvent;
+            ShowWindow(GetDlgItem(hDlg, IDC_WS_RECOMMEND_LABEL), showRecommend ? SW_SHOW : SW_HIDE);
+
+            // Apply to others checkbox
+            CheckDlgButton(hDlg, IDC_WS_APPLY_OTHERS, BST_UNCHECKED);
+
+            // Profile list (checkboxes)
+            HWND hProfileList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
+                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER,
+                10, 248, 300, 80,
+                hDlg, (HMENU)(INT_PTR)IDC_WS_PROFILE_LIST, GetModuleHandleW(nullptr), nullptr);
+            ListView_SetExtendedListViewStyle(hProfileList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
+
+            LVCOLUMNW col = {};
+            col.mask = LVCF_TEXT | LVCF_WIDTH;
+            col.cx = 290; col.pszText = (LPWSTR)L"Profile";
+            ListView_InsertColumn(hProfileList, 0, &col);
+
+            for (int i = 0; i < (int)data->profileNames.size(); ++i) {
+                LVITEMW item = {};
+                item.mask = LVIF_TEXT;
+                item.iItem = i;
+                item.pszText = (LPWSTR)data->profileNames[i].c_str();
+                ListView_InsertItem(hProfileList, &item);
+            }
+
+            // Enable/disable profile list based on checkbox
+            EnableWindow(hProfileList, FALSE);
+
+            // CLI Arguments
+            SetDlgItemTextW(hDlg, IDC_WS_CLI_ARGS, ws->cliArguments.c_str());
+
+            // Launch as Admin
+            CheckDlgButton(hDlg, IDC_WS_ADMIN, ws->launchAsAdmin ? BST_CHECKED : BST_UNCHECKED);
+
+            // Move Existing Window
+            CheckDlgButton(hDlg, IDC_WS_MOVE_EXISTING, ws->moveExisting ? BST_CHECKED : BST_UNCHECKED);
+
+            // Dark theme
+            if (data->isDark) {
+                BOOL useDark = TRUE;
+                DwmSetWindowAttribute(hDlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
+                data->hBrBg = CreateSolidBrush(data->clrBg);
+                data->hBrEdit = CreateSolidBrush(data->clrListBg);
+                SetWindowTheme(hProfileList, L"DarkMode_Explorer", nullptr);
+                ListView_SetBkColor(hProfileList, data->clrListBg);
+                ListView_SetTextColor(hProfileList, data->clrListText);
+                ListView_SetTextBkColor(hProfileList, data->clrListBg);
+                // Dark theme for combos
+                SetWindowTheme(hMatchCombo, L"DarkMode_CFD", nullptr);
+                SetWindowTheme(hPersistCombo, L"DarkMode_CFD", nullptr);
+                // Dark theme for CLI args edit
+                HWND hCliArgs = GetDlgItem(hDlg, IDC_WS_CLI_ARGS);
+                if (hCliArgs) SetWindowTheme(hCliArgs, L"DarkMode_CFD", nullptr);
+            }
+
+            return TRUE;
+        }
+
+        case WM_CTLCOLORSTATIC: {
+            if (data && data->isDark) {
+                HWND hCtrl = (HWND)lParam;
+                HDC hdc = (HDC)wParam;
+                WORD ctrlId = (WORD)GetDlgCtrlID(hCtrl);
+
+                if (ctrlId == IDC_WS_RECOMMEND_LABEL) {
+                    SetTextColor(hdc, RGB(0, 180, 0));
+                    SetBkColor(hdc, data->clrBg);
+                    return (INT_PTR)data->hBrBg;
+                }
+
+                SetTextColor(hdc, data->clrText);
+                SetBkColor(hdc, data->clrBg);
+                return (INT_PTR)data->hBrBg;
+            } else {
+                // Light mode: still handle recommend label color
+                HWND hCtrl = (HWND)lParam;
+                WORD ctrlId = (WORD)GetDlgCtrlID(hCtrl);
+                if (ctrlId == IDC_WS_RECOMMEND_LABEL) {
+                    HDC hdc = (HDC)wParam;
+                    SetTextColor(hdc, RGB(0, 140, 0));
+                    SetBkMode(hdc, TRANSPARENT);
+                    return (INT_PTR)GetStockObject(NULL_BRUSH);
+                }
+            }
+            break;
+        }
+
+        case WM_CTLCOLORBTN: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrText);
+                SetBkColor(hdc, data->clrBg);
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_CTLCOLOREDIT: {
+            if (data && data->isDark) {
+                HDC hdc = (HDC)wParam;
+                SetTextColor(hdc, data->clrListText);
+                SetBkColor(hdc, data->clrListBg);
+                return (INT_PTR)data->hBrEdit;
+            }
+            break;
+        }
+
+        case WM_CTLCOLORDLG: {
+            if (data && data->isDark) {
+                return (INT_PTR)data->hBrBg;
+            }
+            break;
+        }
+
+        case WM_DRAWITEM: {
+            if (!data || !data->isDark) break;
+            auto* pDIS = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (pDIS->CtlType != ODT_BUTTON) break;
+
+            HDC hdc = pDIS->hDC;
+            RECT rc = pDIS->rcItem;
+            HBRUSH hBr = CreateSolidBrush(data->clrBtnFace);
+            FillRect(hdc, &rc, hBr);
+            DeleteObject(hBr);
+
+            HPEN hPen = CreatePen(PS_SOLID, 1, data->clrText);
+            HPEN hOldPen = (HPEN)SelectObject(hdc, hPen);
+            HBRUSH hOldBr = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
+            SelectObject(hdc, hOldBr);
+            SelectObject(hdc, hOldPen);
+            DeleteObject(hPen);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, data->clrBtnText);
+            wchar_t text[64] = {};
+            GetWindowTextW(pDIS->hwndItem, text, 64);
+            DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            return TRUE;
+        }
+
+        case WM_COMMAND: {
+            WORD id = LOWORD(wParam);
+            WORD notif = HIWORD(wParam);
+
+            // Match mode combo change
+            if (id == IDC_WS_MATCH_MODE && notif == CBN_SELCHANGE) {
+                int sel = (int)SendDlgItemMessageW(hDlg, IDC_WS_MATCH_MODE, CB_GETCURSEL, 0, 0);
+                bool enable = (sel == (int)TitleMatchMode::Contains || sel == (int)TitleMatchMode::Pattern);
+                EnableWindow(GetDlgItem(hDlg, IDC_WS_PATTERN), enable ? TRUE : FALSE);
+                return TRUE;
+            }
+
+            // Volatile checkbox
+            if (id == IDC_WS_VOLATILE) {
+                bool vol = (IsDlgButtonChecked(hDlg, IDC_WS_VOLATILE) == BST_CHECKED);
+                int persist = (int)SendDlgItemMessageW(hDlg, IDC_WS_PERSIST_MODE, CB_GETCURSEL, 0, 0);
+                bool showRec = vol && persist == (int)PersistMode::WinEvent;
+                ShowWindow(GetDlgItem(hDlg, IDC_WS_RECOMMEND_LABEL), showRec ? SW_SHOW : SW_HIDE);
+                return TRUE;
+            }
+
+            // Persist mode combo change
+            if (id == IDC_WS_PERSIST_MODE && notif == CBN_SELCHANGE) {
+                bool vol = (IsDlgButtonChecked(hDlg, IDC_WS_VOLATILE) == BST_CHECKED);
+                int persist = (int)SendDlgItemMessageW(hDlg, IDC_WS_PERSIST_MODE, CB_GETCURSEL, 0, 0);
+                bool showRec = vol && persist == (int)PersistMode::WinEvent;
+                ShowWindow(GetDlgItem(hDlg, IDC_WS_RECOMMEND_LABEL), showRec ? SW_SHOW : SW_HIDE);
+                return TRUE;
+            }
+
+            // Apply to others checkbox
+            if (id == IDC_WS_APPLY_OTHERS) {
+                bool checked = (IsDlgButtonChecked(hDlg, IDC_WS_APPLY_OTHERS) == BST_CHECKED);
+                HWND hProfileList = GetDlgItem(hDlg, IDC_WS_PROFILE_LIST);
+                EnableWindow(hProfileList, checked ? TRUE : FALSE);
+                return TRUE;
+            }
+
+            if (id == IDOK) {
+                auto* ws = data->windowState;
+
+                // Match mode
+                int matchSel = (int)SendDlgItemMessageW(hDlg, IDC_WS_MATCH_MODE, CB_GETCURSEL, 0, 0);
+                ws->titleMatchMode = static_cast<TitleMatchMode>(matchSel);
+
+                // Pattern
+                wchar_t patBuf[256] = {};
+                GetDlgItemTextW(hDlg, IDC_WS_PATTERN, patBuf, 256);
+                ws->titlePattern = patBuf;
+
+                // Volatile
+                ws->isVolatile = (IsDlgButtonChecked(hDlg, IDC_WS_VOLATILE) == BST_CHECKED);
+
+                // Persist mode
+                int persistSel = (int)SendDlgItemMessageW(hDlg, IDC_WS_PERSIST_MODE, CB_GETCURSEL, 0, 0);
+                ws->persistMode = static_cast<PersistMode>(persistSel);
+
+                // CLI Arguments
+                wchar_t argsBuf[1024] = {};
+                GetDlgItemTextW(hDlg, IDC_WS_CLI_ARGS, argsBuf, 1024);
+                ws->cliArguments = argsBuf;
+
+                // Launch as Admin
+                ws->launchAsAdmin = (IsDlgButtonChecked(hDlg, IDC_WS_ADMIN) == BST_CHECKED);
+
+                // Move Existing
+                ws->moveExisting = (IsDlgButtonChecked(hDlg, IDC_WS_MOVE_EXISTING) == BST_CHECKED);
+
+                // Apply to other profiles
+                data->applyToOtherProfiles = (IsDlgButtonChecked(hDlg, IDC_WS_APPLY_OTHERS) == BST_CHECKED);
+                data->selectedProfileIndices.clear();
+                if (data->applyToOtherProfiles) {
+                    HWND hProfileList = GetDlgItem(hDlg, IDC_WS_PROFILE_LIST);
+                    int count = ListView_GetItemCount(hProfileList);
+                    for (int i = 0; i < count; ++i) {
+                        if (ListView_GetCheckState(hProfileList, i)) {
+                            data->selectedProfileIndices.push_back(i);
+                        }
+                    }
+                }
+
+                data->confirmed = true;
+                EndDialog(hDlg, IDOK);
+                return TRUE;
+            }
+
+            if (id == IDCANCEL) {
+                EndDialog(hDlg, IDCANCEL);
+                return TRUE;
+            }
+
+            return TRUE;
+        }
+
+        case WM_CLOSE:
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+
+        case WM_DESTROY:
+            if (data) {
+                if (data->hBrBg) { DeleteObject(data->hBrBg); data->hBrBg = nullptr; }
+                if (data->hBrEdit) { DeleteObject(data->hBrEdit); data->hBrEdit = nullptr; }
+                if (data->hBrRecommend) { DeleteObject(data->hBrRecommend); data->hBrRecommend = nullptr; }
+            }
+            break;
+    }
+    return FALSE;
+}
+
+static bool ShowWindowSettingsDialog(HWND hParent, WindowSettingsData& data) {
+    // Controls: exe label(710) + exe value(static) + match label + match combo + pattern label + pattern edit +
+    //           volatile checkbox + persist label + persist combo + recommend label +
+    //           apply others checkbox + OK + Cancel = 13
+    // Profile ListView created dynamically in WM_INITDIALOG
+    alignas(DWORD) BYTE dlgBuf[3072] = {};
+    BYTE* p = dlgBuf;
+
+    auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
+    dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    dlg->cdit = 18;
+    dlg->cx = 320; dlg->cy = 380;
+    p += sizeof(DLGTEMPLATE);
+
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Menu
+    *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Class
+
+    auto writeStr = [&](const wchar_t* s) {
+        size_t len = wcslen(s) + 1;
+        memcpy(p, s, len * sizeof(wchar_t));
+        p += len * sizeof(wchar_t);
+    };
+    writeStr(L"Window Settings");
+
+    p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+
+    auto addItem = [&](DWORD style, short x, short y, short cx, short cy, WORD id, const wchar_t* cls, const wchar_t* text) {
+        auto* item = reinterpret_cast<DLGITEMTEMPLATE*>(p);
+        item->style = style | WS_CHILD | WS_VISIBLE;
+        item->x = x; item->y = y; item->cx = cx; item->cy = cy;
+        item->id = id;
+        p += sizeof(DLGITEMTEMPLATE);
+        writeStr(cls);
+        writeStr(text);
+        *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD);
+        p = (BYTE*)(((ULONG_PTR)p + 3) & ~3);
+    };
+
+    // Row 1: Exe display
+    addItem(SS_LEFT, 8, 8, 28, 10, 0xFFFF, L"STATIC", L"Exe:");
+    addItem(SS_LEFT, 38, 8, 270, 10, 710, L"STATIC", L"");
+
+    // Row 2: Match mode
+    addItem(SS_LEFT, 8, 28, 50, 10, 0xFFFF, L"STATIC", L"Match Mode:");
+    addItem(CBS_DROPDOWNLIST | WS_TABSTOP, 62, 26, 80, 100, IDC_WS_MATCH_MODE, L"COMBOBOX", L"");
+
+    // Row 3: Pattern
+    addItem(SS_LEFT, 8, 48, 50, 10, 0xFFFF, L"STATIC", L"Pattern:");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 62, 46, 246, 14, IDC_WS_PATTERN, L"EDIT", L"");
+
+    // Row 4: Volatile checkbox
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 68, 120, 12, IDC_WS_VOLATILE, L"BUTTON", L"Volatile Window");
+
+    // Row 5: Persist mode
+    addItem(SS_LEFT, 8, 88, 50, 10, 0xFFFF, L"STATIC", L"Persist Mode:");
+    addItem(CBS_DROPDOWNLIST | WS_TABSTOP, 62, 86, 80, 100, IDC_WS_PERSIST_MODE, L"COMBOBOX", L"");
+
+    // Row 6: Recommended label
+    addItem(SS_LEFT, 148, 88, 160, 10, IDC_WS_RECOMMEND_LABEL, L"STATIC", L"Recommended for volatile windows");
+
+    // -- App Launching section separator --
+    addItem(SS_LEFT, 8, 128, 300, 10, 0xFFFF, L"STATIC", L"\x2014 App Launching \x2014");
+
+    // CLI Arguments
+    addItem(SS_LEFT, 8, 144, 50, 10, 0xFFFF, L"STATIC", L"CLI Args:");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 62, 142, 246, 14, IDC_WS_CLI_ARGS, L"EDIT", L"");
+
+    // Launch as Admin checkbox
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 162, 120, 12, IDC_WS_ADMIN, L"BUTTON", L"Launch as Admin");
+
+    // Move Existing Window checkbox
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 178, 140, 12, IDC_WS_MOVE_EXISTING, L"BUTTON", L"Move Existing Window");
+
+    // Row: Apply to other profiles checkbox
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 198, 160, 12, IDC_WS_APPLY_OTHERS, L"BUTTON", L"Apply to other profiles:");
+
+    // OK / Cancel buttons
+    DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
+    DWORD defBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
+    addItem(defBtnStyle, 218, 358, 42, 14, IDOK, L"BUTTON", L"OK");
+    addItem(btnStyle, 266, 358, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+
+    data.confirmed = false;
+    DialogBoxIndirectParamW(GetModuleHandleW(nullptr),
+        reinterpret_cast<DLGTEMPLATE*>(dlgBuf), hParent, WindowSettingsDlgProc,
+        reinterpret_cast<LPARAM>(&data));
+
+    return data.confirmed;
 }
 
 // ---- Edit Window Position/Size Dialog ----
@@ -2506,7 +3782,7 @@ void MainWindow::LayoutControls() {
 
     // Left column: profile list + profile buttons + theme + checkboxes + settings
     int chkH = DpiScale(18);
-    int leftBottomH = btnH * 2 + margin * 2 + labelH + comboH + margin
+    int leftBottomH = btnH * 3 + margin * 2 + margin / 2 + labelH + comboH + margin
                     + chkH * 4 + margin / 2 * 3 + margin + btnH + margin;
     int listProfileH = usableH - margin * 2 - leftBottomH;
     if (listProfileH < DpiScale(60)) listProfileH = DpiScale(60);
@@ -2519,6 +3795,8 @@ void MainWindow::LayoutControls() {
     y += btnH + margin / 2;
     MoveWindow(m_hBtnDeleteProfile, margin, y, btnW, btnH, TRUE);
     MoveWindow(m_hBtnRenameProfile, margin + btnW + margin / 2, y, btnW, btnH, TRUE);
+    y += btnH + margin / 2;
+    MoveWindow(m_hBtnEditProfile, margin, y, profileW, btnH, TRUE);
 
     // Theme controls below profile buttons
     y += btnH + margin;
