@@ -2836,16 +2836,19 @@ static INT_PTR CALLBACK WindowSettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam
             // Apply to others checkbox
             CheckDlgButton(hDlg, IDC_WS_APPLY_OTHERS, BST_UNCHECKED);
 
-            // Profile list (checkboxes)
+            // Profile list (checkboxes) — convert DLU to pixels
+            RECT listRect = { 8, 194, 308, 282 };  // in DLU: x=8, y=194, right=308, bottom=282
+            MapDialogRect(hDlg, &listRect);
             HWND hProfileList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, nullptr,
                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_NOCOLUMNHEADER,
-                10, 248, 300, 80,
+                listRect.left, listRect.top,
+                listRect.right - listRect.left, listRect.bottom - listRect.top,
                 hDlg, (HMENU)(INT_PTR)IDC_WS_PROFILE_LIST, GetModuleHandleW(nullptr), nullptr);
             ListView_SetExtendedListViewStyle(hProfileList, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT);
 
             LVCOLUMNW col = {};
             col.mask = LVCF_TEXT | LVCF_WIDTH;
-            col.cx = 290; col.pszText = (LPWSTR)L"Profile";
+            col.cx = listRect.right - listRect.left - 24; col.pszText = (LPWSTR)L"Profile";
             ListView_InsertColumn(hProfileList, 0, &col);
 
             for (int i = 0; i < (int)data->profileNames.size(); ++i) {
@@ -3092,7 +3095,7 @@ static bool ShowWindowSettingsDialog(HWND hParent, WindowSettingsData& data) {
     auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
     dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
     dlg->cdit = 18;
-    dlg->cx = 320; dlg->cy = 380;
+    dlg->cx = 320; dlg->cy = 310;
     p += sizeof(DLGTEMPLATE);
 
     *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Menu
@@ -3142,26 +3145,26 @@ static bool ShowWindowSettingsDialog(HWND hParent, WindowSettingsData& data) {
     addItem(SS_LEFT, 148, 88, 160, 10, IDC_WS_RECOMMEND_LABEL, L"STATIC", L"Recommended for volatile windows");
 
     // -- App Launching section separator --
-    addItem(SS_LEFT, 8, 128, 300, 10, 0xFFFF, L"STATIC", L"\x2014 App Launching \x2014");
+    addItem(SS_LEFT, 8, 112, 300, 10, 0xFFFF, L"STATIC", L"--- App Launching ---");
 
     // CLI Arguments
-    addItem(SS_LEFT, 8, 144, 50, 10, 0xFFFF, L"STATIC", L"CLI Args:");
-    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 62, 142, 246, 14, IDC_WS_CLI_ARGS, L"EDIT", L"");
+    addItem(SS_LEFT, 8, 126, 50, 10, 0xFFFF, L"STATIC", L"CLI Args:");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 62, 124, 246, 14, IDC_WS_CLI_ARGS, L"EDIT", L"");
 
     // Launch as Admin checkbox
-    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 162, 120, 12, IDC_WS_ADMIN, L"BUTTON", L"Launch as Admin");
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 144, 120, 12, IDC_WS_ADMIN, L"BUTTON", L"Launch as Admin");
 
     // Move Existing Window checkbox
-    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 178, 140, 12, IDC_WS_MOVE_EXISTING, L"BUTTON", L"Move Existing Window");
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 160, 140, 12, IDC_WS_MOVE_EXISTING, L"BUTTON", L"Move Existing Window");
 
     // Row: Apply to other profiles checkbox
-    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 198, 160, 12, IDC_WS_APPLY_OTHERS, L"BUTTON", L"Apply to other profiles:");
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 8, 180, 160, 12, IDC_WS_APPLY_OTHERS, L"BUTTON", L"Apply to other profiles:");
 
     // OK / Cancel buttons
     DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
     DWORD defBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
-    addItem(defBtnStyle, 218, 358, 42, 14, IDOK, L"BUTTON", L"OK");
-    addItem(btnStyle, 266, 358, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+    addItem(defBtnStyle, 218, 290, 42, 14, IDOK, L"BUTTON", L"OK");
+    addItem(btnStyle, 266, 290, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
 
     data.confirmed = false;
     DialogBoxIndirectParamW(GetModuleHandleW(nullptr),
