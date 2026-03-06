@@ -308,7 +308,7 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
             hdwp = DeferWindowPos(hdwp, op.hWnd, nullptr,
                                   op.targetRect.x, op.targetRect.y,
                                   op.targetRect.width, op.targetRect.height,
-                                  SWP_NOZORDER | SWP_NOACTIVATE);
+                                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
             if (!hdwp) { batchOk = false; break; }
         }
         if (batchOk) {

@@ -2132,11 +2132,18 @@ static INT_PTR CALLBACK ProfileEditDlgProc(HWND hDlg, UINT msg, WPARAM wParam, L
             }
 
             if (id == IDC_PE_EDIT) {
-                // Edit position of selected item via a mini 4-field dialog
+                // Edit position of selected or checked item
                 HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
                 int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+                // Fall back to first checked item if nothing is selected
+                if (sel < 0) {
+                    int count = ListView_GetItemCount(hList);
+                    for (int i = 0; i < count; ++i) {
+                        if (ListView_GetCheckState(hList, i)) { sel = i; break; }
+                    }
+                }
                 if (sel < 0 || sel >= (int)data->profile.windows.size()) {
-                    MessageBoxW(hDlg, L"Please select a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    MessageBoxW(hDlg, L"Please select or check a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
                     return TRUE;
                 }
 
@@ -2294,8 +2301,15 @@ static INT_PTR CALLBACK ProfileEditDlgProc(HWND hDlg, UINT msg, WPARAM wParam, L
             if (id == IDC_PE_SETTINGS) {
                 HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
                 int sel = ListView_GetNextItem(hList, -1, LVNI_SELECTED);
+                // Fall back to first checked item if nothing is selected
+                if (sel < 0) {
+                    int count = ListView_GetItemCount(hList);
+                    for (int i = 0; i < count; ++i) {
+                        if (ListView_GetCheckState(hList, i)) { sel = i; break; }
+                    }
+                }
                 if (sel < 0 || sel >= (int)data->profile.windows.size()) {
-                    MessageBoxW(hDlg, L"Please select a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
+                    MessageBoxW(hDlg, L"Please select or check a window entry first.", L"sPos", MB_OK | MB_ICONINFORMATION);
                     return TRUE;
                 }
 
