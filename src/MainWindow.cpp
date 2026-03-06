@@ -63,8 +63,12 @@ static bool CreateDesktopShortcut(const std::wstring& profileName) {
     IPersistFile* ppf = nullptr;
     hr = psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf));
     if (SUCCEEDED(hr)) {
-        wchar_t desktopPath[MAX_PATH];
-        SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
+        wchar_t desktopPath[MAX_PATH] = {};
+        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath))) {
+            ppf->Release();
+            psl->Release();
+            return false;
+        }
         std::wstring lnkPath = std::wstring(desktopPath) + L"\\" + profileName + L".lnk";
         hr = ppf->Save(lnkPath.c_str(), TRUE);
         ppf->Release();

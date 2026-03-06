@@ -444,7 +444,10 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             if (!app) break;
             auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lParam);
             if (cds && cds->dwData == 1 && cds->lpData && cds->cbData > 0) {
-                std::wstring profileName(reinterpret_cast<const wchar_t*>(cds->lpData));
+                size_t charCount = cds->cbData / sizeof(wchar_t);
+                std::wstring profileName(reinterpret_cast<const wchar_t*>(cds->lpData), charCount);
+                if (!profileName.empty() && profileName.back() == L'\0')
+                    profileName.pop_back();
                 app->LoadProfileByName(profileName);
             }
             return TRUE;
@@ -472,7 +475,7 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 void App::LoadProfileByName(const std::wstring& profileName) {
-    if (!m_profileManager) return;
+    if (!m_profileManager || !m_settingsManager) return;
 
     const auto* profile = m_profileManager->GetProfile(profileName);
     if (!profile) {

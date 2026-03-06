@@ -3,7 +3,6 @@
 #include "WindowState.h"
 #include <Windows.h>
 #include <atomic>
-#include <functional>
 #include <thread>
 #include <vector>
 
@@ -21,9 +20,6 @@ struct LaunchAppEntry {
     HWND foundHwnd = nullptr;
     std::wstring statusMessage;
 };
-
-// Callback: called on UI thread via PostMessage when an app's status changes
-using LaunchStatusCallback = std::function<void(int, LaunchAppStatus)>;
 
 class AppLauncher {
 public:
