@@ -43,6 +43,7 @@ private:
     void DoLoadProfile();
     void DoDeleteProfile();
     void DoRenameProfile();
+    void DoEditProfile();
     void DoEditWindow(int index);
     void DoSaveWindowToProfile(int index);
     void DoLoadWindowFromProfile(int index);
@@ -83,6 +84,8 @@ private:
     HWND m_hBtnLoadProfile = nullptr;
     HWND m_hBtnDeleteProfile = nullptr;
     HWND m_hBtnRenameProfile = nullptr;
+    HWND m_hBtnEditProfile = nullptr;
+    HWND m_hBtnShortcut = nullptr;
     HWND m_hBtnTileH = nullptr;
     HWND m_hBtnTileV = nullptr;
     HWND m_hBtnCascade = nullptr;

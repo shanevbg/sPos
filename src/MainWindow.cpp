@@ -11,6 +11,7 @@
 
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <map>
 #include <cmath>
@@ -43,6 +44,34 @@ static constexpr int MW_BTN_UNHIDE = 2024;
 static constexpr int MW_BTN_UNCHECK_ALL = 2025;
 static constexpr int MW_BTN_REHIDE = 2026;
 static constexpr int MW_BTN_EDIT_PROFILE = 2027;
+static constexpr int MW_BTN_SHORTCUT = 2028;
+
+static bool CreateDesktopShortcut(const std::wstring& profileName) {
+    IShellLinkW* psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_IShellLinkW, reinterpret_cast<void**>(&psl));
+    if (FAILED(hr)) return false;
+
+    wchar_t exePath[MAX_PATH];
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+
+    std::wstring args = L"--load \"" + profileName + L"\"";
+    psl->SetPath(exePath);
+    psl->SetArguments(args.c_str());
+    psl->SetDescription((L"sPos: Load " + profileName).c_str());
+
+    IPersistFile* ppf = nullptr;
+    hr = psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&ppf));
+    if (SUCCEEDED(hr)) {
+        wchar_t desktopPath[MAX_PATH];
+        SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktopPath);
+        std::wstring lnkPath = std::wstring(desktopPath) + L"\\" + profileName + L".lnk";
+        hr = ppf->Save(lnkPath.c_str(), TRUE);
+        ppf->Release();
+    }
+    psl->Release();
+    return SUCCEEDED(hr);
+}
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE (attribute 20, available Win10 1809+)
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -225,6 +254,7 @@ void MainWindow::CreateControls() {
     m_hBtnDeleteProfile = makeBtn(MW_BTN_DELETE, L"Delete");
     m_hBtnRenameProfile = makeBtn(MW_BTN_RENAME, L"Rename");
     m_hBtnEditProfile = makeBtn(MW_BTN_EDIT_PROFILE, L"Edit...");
+    m_hBtnShortcut = makeBtn(MW_BTN_SHORTCUT, L"Shortcut");
     m_hBtnTileH = makeBtn(MW_BTN_TILE_H, L"Tile H");
     m_hBtnTileV = makeBtn(MW_BTN_TILE_V, L"Tile V");
     m_hBtnCascade = makeBtn(MW_BTN_CASCADE, L"Cascade");
@@ -586,6 +616,7 @@ void MainWindow::ApplyTheme() {
     invalidBtn(m_hBtnDeleteProfile);
     invalidBtn(m_hBtnRenameProfile);
     invalidBtn(m_hBtnEditProfile);
+    invalidBtn(m_hBtnShortcut);
     invalidBtn(m_hBtnTileH);
     invalidBtn(m_hBtnTileV);
     invalidBtn(m_hBtnCascade);
@@ -838,6 +869,24 @@ void MainWindow::OnCommand(WORD id, WORD code, HWND hCtl) {
         case MW_BTN_DELETE:  DoDeleteProfile(); break;
         case MW_BTN_RENAME:  DoRenameProfile(); break;
         case MW_BTN_EDIT_PROFILE: DoEditProfile(); break;
+
+        case MW_BTN_SHORTCUT: {
+            int sel = ListView_GetNextItem(m_hListProfiles, -1, LVNI_SELECTED);
+            if (sel >= 0) {
+                auto* pm = App::Instance().GetProfileManager();
+                if (pm) {
+                    auto names = pm->GetProfileNames();
+                    if (sel < (int)names.size()) {
+                        if (CreateDesktopShortcut(names[sel])) {
+                            MessageBoxW(m_hWnd, L"Desktop shortcut created!", L"sPos", MB_OK | MB_ICONINFORMATION);
+                        } else {
+                            MessageBoxW(m_hWnd, L"Failed to create shortcut.", L"sPos", MB_OK | MB_ICONERROR);
+                        }
+                    }
+                }
+            }
+            break;
+        }
 
         case MW_BTN_TILE_H:
         case MW_BTN_TILE_V: {
@@ -1246,6 +1295,7 @@ void MainWindow::OnDpiChanged(UINT dpi, const RECT* pRect) {
     setFont(m_hBtnDeleteProfile);
     setFont(m_hBtnRenameProfile);
     setFont(m_hBtnEditProfile);
+    setFont(m_hBtnShortcut);
     setFont(m_hBtnTileH);
     setFont(m_hBtnTileV);
     setFont(m_hBtnCascade);
@@ -3796,7 +3846,8 @@ void MainWindow::LayoutControls() {
     MoveWindow(m_hBtnDeleteProfile, margin, y, btnW, btnH, TRUE);
     MoveWindow(m_hBtnRenameProfile, margin + btnW + margin / 2, y, btnW, btnH, TRUE);
     y += btnH + margin / 2;
-    MoveWindow(m_hBtnEditProfile, margin, y, profileW, btnH, TRUE);
+    MoveWindow(m_hBtnEditProfile, margin, y, btnW, btnH, TRUE);
+    MoveWindow(m_hBtnShortcut, margin + btnW + margin / 2, y, btnW, btnH, TRUE);
 
     // Theme controls below profile buttons
     y += btnH + margin;
