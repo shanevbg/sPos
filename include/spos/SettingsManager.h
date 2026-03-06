@@ -36,6 +36,9 @@ struct AppSettings {
     // Show confirmation prompt before center/resize actions
     bool confirmCenterAction = true;
 
+    // Force window sizes past OS constraints (bypass WM_GETMINMAXINFO)
+    bool forceWindowSize = true;
+
     // Executables excluded from hide during profile restore
     // (some apps like Chrome can't recover from being hidden)
     std::vector<std::wstring> hideExcludedExes;

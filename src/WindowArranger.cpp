@@ -88,9 +88,8 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         if (state.dpiAtSave != targetDpi && state.dpiAtSave > 0) {
             targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, targetDpi);
         }
-        if (SetWindowPos(hWnd, nullptr, targetRect.x, targetRect.y,
-                         targetRect.width, targetRect.height,
-                         SWP_NOZORDER | SWP_NOACTIVATE))
+        if (ForceSetWindowPos(hWnd, targetRect.x, targetRect.y,
+                         targetRect.width, targetRect.height))
             moved++;
     }
     result.failed = (int)matches.size() - moved;
@@ -257,17 +256,16 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
 
     if (batchOk) return (int)ops.size();
 
-    // Fallback: individual SetWindowPos for each window
+    // Fallback: individual ForceSetWindowPos for each window
     LOG_WARN(L"DeferWindowPos batch failed, falling back to individual SetWindowPos");
     int succeeded = 0;
     for (const auto& op : ops) {
-        if (SetWindowPos(op.hWnd, nullptr,
+        if (ForceSetWindowPos(op.hWnd,
                          op.targetRect.x, op.targetRect.y,
-                         op.targetRect.width, op.targetRect.height,
-                         SWP_NOZORDER | SWP_NOACTIVATE)) {
+                         op.targetRect.width, op.targetRect.height)) {
             ++succeeded;
         } else {
-            LOG_WARN(L"SetWindowPos failed for HWND %p: %u", (void*)op.hWnd, GetLastError());
+            LOG_WARN(L"ForceSetWindowPos failed for HWND %p: %u", (void*)op.hWnd, GetLastError());
         }
     }
     return succeeded;
@@ -405,4 +403,23 @@ std::vector<HWND> WindowArranger::GetWindowsOnMonitor(HMONITOR hMonitor) {
     }
 
     return result;
+}
+
+bool WindowArranger::ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h, UINT flags, bool force) {
+    // When force=true, use SWP_NOSENDCHANGING to prevent WM_WINDOWPOSCHANGING,
+    // which is where DefWindowProc consults WM_GETMINMAXINFO and enforces size
+    // constraints. This allows windows to be sized beyond their monitor boundaries.
+    UINT actualFlags = force ? (flags | SWP_NOSENDCHANGING) : flags;
+    SetWindowPos(hWnd, nullptr, x, y, w, h, actualFlags);
+
+    RECT actual = {};
+    GetWindowRect(hWnd, &actual);
+    int actualW = actual.right - actual.left;
+    int actualH = actual.bottom - actual.top;
+
+    if (actualW != w || actualH != h) {
+        LOG_WARN(L"ForceSetWindowPos: requested %dx%d, got %dx%d", w, h, actualW, actualH);
+    }
+
+    return (actualW == w && actualH == h);
 }

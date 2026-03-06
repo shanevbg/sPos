@@ -31,6 +31,11 @@ public:
     // Handle DPI scaling differences (public for per-window restore)
     static WindowRect ScaleRectForDpi(const WindowRect& rect, UINT savedDpi, UINT currentDpi);
 
+    // Move/resize a window. When force=true, uses SWP_NOSENDCHANGING to bypass
+    // WM_GETMINMAXINFO size constraints (allows windows larger than monitor).
+    static bool ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h,
+                                  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE, bool force = true);
+
 private:
     // Batch move with DeferWindowPos, falls back to individual SetWindowPos on failure
     // Returns number of windows successfully moved

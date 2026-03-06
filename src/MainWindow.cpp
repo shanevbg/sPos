@@ -48,15 +48,18 @@ static constexpr int MW_BTN_REHIDE = 2026;
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
 
+// Custom message for live theme preview from Settings dialog
+static constexpr UINT WM_SPOS_THEME_PREVIEW = WM_APP + 100;
+
 // Dark theme colors (green on black)
-static constexpr COLORREF CLR_DARK_BG       = RGB(15, 15, 15);
-static constexpr COLORREF CLR_DARK_TEXT      = RGB(0, 200, 0);
-static constexpr COLORREF CLR_DARK_LIST_BG   = RGB(10, 10, 10);
-static constexpr COLORREF CLR_DARK_LIST_TEXT  = RGB(0, 200, 0);
-static constexpr COLORREF CLR_DARK_BTN_FACE  = RGB(35, 35, 35);
-static constexpr COLORREF CLR_DARK_BTN_TEXT   = RGB(0, 200, 0);
-static constexpr COLORREF CLR_DARK_SEL_BG    = RGB(0, 70, 0);
-static constexpr COLORREF CLR_DARK_SEL_TEXT   = RGB(0, 255, 0);
+static constexpr COLORREF CLR_DARK_BG       = RGB(18, 18, 18);
+static constexpr COLORREF CLR_DARK_TEXT      = RGB(30, 235, 30);
+static constexpr COLORREF CLR_DARK_LIST_BG   = RGB(6, 6, 6);
+static constexpr COLORREF CLR_DARK_LIST_TEXT  = RGB(40, 245, 40);
+static constexpr COLORREF CLR_DARK_BTN_FACE  = RGB(48, 54, 48);
+static constexpr COLORREF CLR_DARK_BTN_TEXT   = RGB(40, 245, 40);
+static constexpr COLORREF CLR_DARK_SEL_BG    = RGB(0, 100, 0);
+static constexpr COLORREF CLR_DARK_SEL_TEXT   = RGB(60, 255, 60);
 
 // System dark mode colors (white on dark gray)
 static constexpr COLORREF CLR_SYSDARK_BG       = RGB(32, 32, 32);
@@ -717,6 +720,13 @@ LRESULT CALLBACK MainWindow::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM 
         case WM_CLOSE:
             self->OnClose();
             return 0;
+
+        case WM_SPOS_THEME_PREVIEW: {
+            self->m_themeMode = static_cast<ThemeMode>(wParam);
+            SendMessageW(self->m_hComboTheme, CB_SETCURSEL, wParam, 0);
+            self->ApplyTheme();
+            return 0;
+        }
 
         case WM_ERASEBKGND: {
             if (self->m_hBrBackground) {
@@ -1823,6 +1833,7 @@ struct EditWindowData {
     HWND targetWnd;
     int x, y, width, height;
     bool applied;
+    int spinStep = 10; // Current spin step: 10 or 100
     // Theme (populated by DoEditWindow)
     bool isDark;
     COLORREF clrBg;
@@ -1835,6 +1846,53 @@ struct EditWindowData {
     HBRUSH hBrEdit = nullptr;
 };
 
+// Edit dialog control IDs
+static constexpr WORD IDC_EDIT_X = 201;
+static constexpr WORD IDC_EDIT_Y = 202;
+static constexpr WORD IDC_EDIT_W = 203;
+static constexpr WORD IDC_EDIT_H = 204;
+static constexpr WORD IDC_EDIT_APPLY = 205;
+static constexpr WORD IDC_EDIT_PROFILES = 206;
+static constexpr WORD IDC_EDIT_SPIN_W = 207;
+static constexpr WORD IDC_EDIT_SPIN_H = 208;
+static constexpr WORD IDC_EDIT_STEP_TOGGLE = 209;
+
+// IntelliSize: iteratively adjust SetWindowPos to converge on desired size.
+// Some windows constrain sizes via WM_GETMINMAXINFO. This function compensates
+// by measuring the delta between requested and actual, then retrying with correction.
+static bool IntelliSize(HWND hWnd, int x, int y, int w, int h) {
+    int reqW = w, reqH = h;
+    int adjX = x, adjY = y, adjW = w, adjH = h;
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        SetWindowPos(hWnd, nullptr, adjX, adjY, adjW, adjH,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+
+        RECT actual = {};
+        GetWindowRect(hWnd, &actual);
+        int gotW = actual.right - actual.left;
+        int gotH = actual.bottom - actual.top;
+        int gotX = actual.left;
+        int gotY = actual.top;
+
+        bool xOk = (gotX >= x - 2 && gotX <= x + 2);
+        bool yOk = (gotY >= y - 2 && gotY <= y + 2);
+        bool wOk = (gotW >= reqW - 2 && gotW <= reqW + 2);
+        bool hOk = (gotH >= reqH - 2 && gotH <= reqH + 2);
+
+        if (xOk && yOk && wOk && hOk) return true;
+
+        // Apply correction: if we asked for adjW but got gotW, adjust
+        adjX += (x - gotX);
+        adjY += (y - gotY);
+        adjW += (reqW - gotW);
+        adjH += (reqH - gotH);
+    }
+
+    LOG_WARN(L"IntelliSize: could not converge on %dx%d for HWND %p", reqW, reqH, (void*)hWnd);
+    return false;
+}
+
 static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     EditWindowData* data = reinterpret_cast<EditWindowData*>(GetWindowLongPtrW(hDlg, GWLP_USERDATA));
 
@@ -1846,11 +1904,25 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
             // Populate fields with current values (use text for X/Y to support negatives)
             wchar_t numBuf[16];
             _snwprintf_s(numBuf, _countof(numBuf), _TRUNCATE, L"%d", data->x);
-            SetDlgItemTextW(hDlg, 201, numBuf);
+            SetDlgItemTextW(hDlg, IDC_EDIT_X, numBuf);
             _snwprintf_s(numBuf, _countof(numBuf), _TRUNCATE, L"%d", data->y);
-            SetDlgItemTextW(hDlg, 202, numBuf);
-            SetDlgItemInt(hDlg, 203, data->width, FALSE);
-            SetDlgItemInt(hDlg, 204, data->height, FALSE);
+            SetDlgItemTextW(hDlg, IDC_EDIT_Y, numBuf);
+            SetDlgItemInt(hDlg, IDC_EDIT_W, data->width, FALSE);
+            SetDlgItemInt(hDlg, IDC_EDIT_H, data->height, FALSE);
+
+            // Configure spin controls for W/H
+            HWND hSpinW = GetDlgItem(hDlg, IDC_EDIT_SPIN_W);
+            HWND hSpinH = GetDlgItem(hDlg, IDC_EDIT_SPIN_H);
+            if (hSpinW) {
+                SendMessageW(hSpinW, UDM_SETBUDDY, (WPARAM)GetDlgItem(hDlg, IDC_EDIT_W), 0);
+                SendMessageW(hSpinW, UDM_SETRANGE32, 1, 32000);
+                SendMessageW(hSpinW, UDM_SETPOS32, 0, data->width);
+            }
+            if (hSpinH) {
+                SendMessageW(hSpinH, UDM_SETBUDDY, (WPARAM)GetDlgItem(hDlg, IDC_EDIT_H), 0);
+                SendMessageW(hSpinH, UDM_SETRANGE32, 1, 32000);
+                SendMessageW(hSpinH, UDM_SETPOS32, 0, data->height);
+            }
 
             // Apply dark theme to dialog
             if (data->isDark) {
@@ -1922,19 +1994,50 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
             return TRUE;
         }
 
+        case WM_NOTIFY: {
+            auto* pNMH = reinterpret_cast<NMHDR*>(lParam);
+            if (pNMH->code == UDN_DELTAPOS && data) {
+                auto* pUD = reinterpret_cast<NMUPDOWN*>(lParam);
+                WORD spinId = (WORD)pNMH->idFrom;
+                if (spinId == IDC_EDIT_SPIN_W || spinId == IDC_EDIT_SPIN_H) {
+                    // Custom step size: use data->spinStep instead of default 1
+                    WORD editId = (spinId == IDC_EDIT_SPIN_W) ? IDC_EDIT_W : IDC_EDIT_H;
+                    BOOL ok = FALSE;
+                    int cur = (int)GetDlgItemInt(hDlg, editId, &ok, FALSE);
+                    if (!ok) cur = 0;
+                    int delta = -pUD->iDelta * data->spinStep; // iDelta is negative for up
+                    int newVal = cur + delta;
+                    if (newVal < 1) newVal = 1;
+                    SetDlgItemInt(hDlg, editId, newVal, FALSE);
+                    // Prevent default handling (we set the value ourselves)
+                    SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, TRUE);
+                    return TRUE;
+                }
+            }
+            break;
+        }
+
         case WM_COMMAND: {
             WORD id = LOWORD(wParam);
-            if (id == 205 || id == IDOK) { // Apply or OK
+            if (id == IDC_EDIT_STEP_TOGGLE) {
+                // Toggle spin step between 10 and 100
+                data->spinStep = (data->spinStep == 10) ? 100 : 10;
+                wchar_t label[8];
+                _snwprintf_s(label, _countof(label), _TRUNCATE, L"\xB1%d", data->spinStep);
+                SetDlgItemTextW(hDlg, IDC_EDIT_STEP_TOGGLE, label);
+                return TRUE;
+            }
+            if (id == IDC_EDIT_APPLY || id == IDOK) { // Apply or OK
                 // Read X/Y as text (supports negative for multi-monitor)
                 wchar_t xBuf[16] = {}, yBuf[16] = {};
-                GetDlgItemTextW(hDlg, 201, xBuf, 16);
-                GetDlgItemTextW(hDlg, 202, yBuf, 16);
+                GetDlgItemTextW(hDlg, IDC_EDIT_X, xBuf, 16);
+                GetDlgItemTextW(hDlg, IDC_EDIT_Y, yBuf, 16);
                 int newX = _wtoi(xBuf);
                 int newY = _wtoi(yBuf);
 
                 BOOL okW, okH;
-                int newW = (int)GetDlgItemInt(hDlg, 203, &okW, FALSE);
-                int newH = (int)GetDlgItemInt(hDlg, 204, &okH, FALSE);
+                int newW = (int)GetDlgItemInt(hDlg, IDC_EDIT_W, &okW, FALSE);
+                int newH = (int)GetDlgItemInt(hDlg, IDC_EDIT_H, &okH, FALSE);
 
                 if (xBuf[0] == L'\0' || yBuf[0] == L'\0' || !okW || !okH || newW <= 0 || newH <= 0) {
                     MessageBoxW(hDlg, L"Please enter valid numeric values.\nWidth and Height must be positive.",
@@ -1942,9 +2045,8 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
                     return TRUE;
                 }
 
-                // Move/resize the window
-                SetWindowPos(data->targetWnd, nullptr, newX, newY, newW, newH,
-                    SWP_NOZORDER | SWP_NOACTIVATE);
+                // IntelliSize: iteratively converge on the target size
+                IntelliSize(data->targetWnd, newX, newY, newW, newH);
                 data->x = newX;
                 data->y = newY;
                 data->width = newW;
@@ -1952,7 +2054,7 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 data->applied = true;
 
                 if (id == IDOK) EndDialog(hDlg, IDOK);
-            } else if (id == 206) { // Profiles...
+            } else if (id == IDC_EDIT_PROFILES) { // Profiles...
                 if (IsIconic(data->targetWnd)) {
                     MessageBoxW(hDlg, L"Cannot save a minimized window (position data is unreliable).",
                         L"sPos", MB_OK | MB_ICONWARNING);
@@ -1961,12 +2063,12 @@ static INT_PTR CALLBACK EditWindowDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LP
 
                 // Read current values from fields
                 wchar_t xBuf[16] = {}, yBuf[16] = {};
-                GetDlgItemTextW(hDlg, 201, xBuf, 16);
-                GetDlgItemTextW(hDlg, 202, yBuf, 16);
+                GetDlgItemTextW(hDlg, IDC_EDIT_X, xBuf, 16);
+                GetDlgItemTextW(hDlg, IDC_EDIT_Y, yBuf, 16);
                 BOOL okW, okH;
                 int curX = _wtoi(xBuf), curY = _wtoi(yBuf);
-                int curW = (int)GetDlgItemInt(hDlg, 203, &okW, FALSE);
-                int curH = (int)GetDlgItemInt(hDlg, 204, &okH, FALSE);
+                int curW = (int)GetDlgItemInt(hDlg, IDC_EDIT_W, &okW, FALSE);
+                int curH = (int)GetDlgItemInt(hDlg, IDC_EDIT_H, &okH, FALSE);
 
                 if (!okW || !okH || curW <= 0 || curH <= 0) {
                     MessageBoxW(hDlg, L"Enter valid position/size first.", L"sPos", MB_OK | MB_ICONWARNING);
@@ -2105,13 +2207,13 @@ void MainWindow::DoEditWindow(int index) {
     data.clrBtnText = m_clrBtnText;
 
     // Build in-memory dialog template
-    // Controls: 4 labels + 4 edits + Profiles + Apply + OK + Cancel = 12 controls
+    // Controls: 4 labels + 4 edits + 2 spins + 1 step toggle + Profiles + Apply + OK + Cancel = 15
     alignas(DWORD) BYTE dlgBuf[2048] = {};
     BYTE* p = dlgBuf;
 
     auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
     dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
-    dlg->cdit = 12;
+    dlg->cdit = 15;
     dlg->cx = 220; dlg->cy = 82;
     p += sizeof(DLGTEMPLATE);
 
@@ -2144,21 +2246,26 @@ void MainWindow::DoEditWindow(int index) {
 
     // Row 1: X and Y (no ES_NUMBER - allows negative for multi-monitor)
     addItem(SS_RIGHT, 8, 10, 20, 10, 0xFFFF, L"STATIC", L"X:");
-    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 30, 8, 45, 14, 201, L"EDIT", L"");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 30, 8, 45, 14, IDC_EDIT_X, L"EDIT", L"");
     addItem(SS_RIGHT, 88, 10, 20, 10, 0xFFFF, L"STATIC", L"Y:");
-    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 110, 8, 45, 14, 202, L"EDIT", L"");
+    addItem(ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 110, 8, 45, 14, IDC_EDIT_Y, L"EDIT", L"");
 
-    // Row 2: Width and Height
+    // Row 2: Width and Height with spin controls + step toggle
     addItem(SS_RIGHT, 4, 30, 24, 10, 0xFFFF, L"STATIC", L"W:");
-    addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 30, 28, 45, 14, 203, L"EDIT", L"");
+    addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 30, 28, 45, 14, IDC_EDIT_W, L"EDIT", L"");
+    addItem(UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0, IDC_EDIT_SPIN_W, UPDOWN_CLASSW, L"");
     addItem(SS_RIGHT, 84, 30, 24, 10, 0xFFFF, L"STATIC", L"H:");
-    addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 110, 28, 45, 14, 204, L"EDIT", L"");
+    addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 110, 28, 45, 14, IDC_EDIT_H, L"EDIT", L"");
+    addItem(UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 0, 0, 0, 0, IDC_EDIT_SPIN_H, UPDOWN_CLASSW, L"");
+    // Step toggle button: ±10 / ±100
+    DWORD stepBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
+    addItem(stepBtnStyle, 168, 28, 30, 14, IDC_EDIT_STEP_TOGGLE, L"BUTTON", L"\xB110");
 
     // Buttons row (owner-drawn in dark mode for theme consistency)
     DWORD btnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_PUSHBUTTON | WS_TABSTOP);
     DWORD defBtnStyle = data.isDark ? (BS_OWNERDRAW | WS_TABSTOP) : (BS_DEFPUSHBUTTON | WS_TABSTOP);
-    addItem(btnStyle, 4, 56, 48, 14, 206, L"BUTTON", L"Profiles...");
-    addItem(btnStyle, 54, 56, 42, 14, 205, L"BUTTON", L"Apply");
+    addItem(btnStyle, 4, 56, 48, 14, IDC_EDIT_PROFILES, L"BUTTON", L"Profiles...");
+    addItem(btnStyle, 54, 56, 42, 14, IDC_EDIT_APPLY, L"BUTTON", L"Apply");
     addItem(defBtnStyle, 102, 56, 42, 14, IDOK, L"BUTTON", L"OK");
     addItem(btnStyle, 150, 56, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
 
@@ -2589,8 +2696,10 @@ struct SettingsDlgData {
     std::wstring startupProfile;
     bool restoreShowState = true;
     int themeMode = 0;
+    int originalThemeMode = 0; // For restoring on Cancel
     bool autoRefresh = false;
     int autoRefreshSeconds = 5;
+    bool forceWindowSize = true;
 
     std::vector<std::wstring> profileNames;
     bool applied = false;
@@ -2614,6 +2723,7 @@ enum {
     IDC_SET_AUTO_REFRESH = 509,
     IDC_SET_REFRESH_SEC = 510,
     IDC_SET_REFRESH_SPIN = 511,
+    IDC_SET_FORCE_SIZE = 512,
     IDC_SET_APPLY = 520,
 };
 
@@ -2625,6 +2735,7 @@ static void SettingsDlgApply(HWND hDlg, SettingsDlgData* data) {
     data->restoreOnStartup = (IsDlgButtonChecked(hDlg, IDC_SET_RESTORE_STARTUP) == BST_CHECKED);
     data->restoreShowState = (IsDlgButtonChecked(hDlg, IDC_SET_RESTORE_SHOWSTATE) == BST_CHECKED);
     data->autoRefresh = (IsDlgButtonChecked(hDlg, IDC_SET_AUTO_REFRESH) == BST_CHECKED);
+    data->forceWindowSize = (IsDlgButtonChecked(hDlg, IDC_SET_FORCE_SIZE) == BST_CHECKED);
 
     HWND hComboProfile = GetDlgItem(hDlg, IDC_SET_STARTUP_PROFILE);
     int sel = (int)SendMessageW(hComboProfile, CB_GETCURSEL, 0, 0);
@@ -2663,6 +2774,7 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPAR
             CheckDlgButton(hDlg, IDC_SET_RESTORE_STARTUP, data->restoreOnStartup ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_SET_RESTORE_SHOWSTATE, data->restoreShowState ? BST_CHECKED : BST_UNCHECKED);
             CheckDlgButton(hDlg, IDC_SET_AUTO_REFRESH, data->autoRefresh ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_SET_FORCE_SIZE, data->forceWindowSize ? BST_CHECKED : BST_UNCHECKED);
 
             // Populate startup profile combo
             HWND hComboProfile = GetDlgItem(hDlg, IDC_SET_STARTUP_PROFILE);
@@ -2724,13 +2836,30 @@ static INT_PTR CALLBACK SettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPAR
 
         case WM_COMMAND: {
             WORD id = LOWORD(wParam);
+            WORD code = HIWORD(wParam);
             if (id == IDOK) {
                 SettingsDlgApply(hDlg, data);
                 EndDialog(hDlg, IDOK);
             } else if (id == IDCANCEL) {
+                // Restore original theme if it was changed during preview
+                HWND hParent = GetParent(hDlg);
+                if (hParent) {
+                    SendMessageW(hParent, WM_SPOS_THEME_PREVIEW, data->originalThemeMode, 0);
+                }
                 EndDialog(hDlg, IDCANCEL);
             } else if (id == IDC_SET_APPLY) {
                 SettingsDlgApply(hDlg, data);
+                data->originalThemeMode = data->themeMode; // Apply commits the preview
+            } else if (id == IDC_SET_THEME && code == CBN_SELCHANGE) {
+                // Live theme preview
+                HWND hComboTheme = GetDlgItem(hDlg, IDC_SET_THEME);
+                int sel = (int)SendMessageW(hComboTheme, CB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel <= 2) {
+                    HWND hParent = GetParent(hDlg);
+                    if (hParent) {
+                        SendMessageW(hParent, WM_SPOS_THEME_PREVIEW, sel, 0);
+                    }
+                }
             }
             return TRUE;
         }
@@ -2758,8 +2887,10 @@ void MainWindow::ShowSettingsDialog() {
     data.startupProfile = settings.startupProfile;
     data.restoreShowState = settings.restoreShowState;
     data.themeMode = settings.themeMode;
+    data.originalThemeMode = settings.themeMode;
     data.autoRefresh = settings.autoRefresh;
     data.autoRefreshSeconds = settings.autoRefreshSeconds;
+    data.forceWindowSize = settings.forceWindowSize;
     data.isDark = m_isDarkEffective;
     data.clrBg = m_clrBg;
     data.clrText = m_clrText;
@@ -2775,8 +2906,8 @@ void MainWindow::ShowSettingsDialog() {
 
     auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
     dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
-    dlg->cdit = 21;
-    dlg->cx = 270; dlg->cy = 260;
+    dlg->cdit = 22;
+    dlg->cx = 270; dlg->cy = 276;
     p += sizeof(DLGTEMPLATE);
 
     *reinterpret_cast<WORD*>(p) = 0; p += sizeof(WORD); // Menu
@@ -2818,7 +2949,7 @@ void MainWindow::ShowSettingsDialog() {
     addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 16, 98, 180, 10, IDC_SET_RESTORE_SHOWSTATE, L"BUTTON", L"Restore maximized/minimized state");
 
     // Group: Display
-    addItem(BS_GROUPBOX, 8, 136, 252, 62, 0xFFFF, L"BUTTON", L"Display");
+    addItem(BS_GROUPBOX, 8, 136, 252, 76, 0xFFFF, L"BUTTON", L"Display");
     addItem(SS_RIGHT, 14, 150, 30, 8, 0xFFFF, L"STATIC", L"Theme:");
     addItem(CBS_DROPDOWNLIST | WS_TABSTOP, 48, 148, 100, 80, IDC_SET_THEME, L"COMBOBOX", L"");
     addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 16, 166, 80, 10, IDC_SET_AUTO_REFRESH, L"BUTTON", L"Auto-refresh");
@@ -2826,11 +2957,12 @@ void MainWindow::ShowSettingsDialog() {
     addItem(ES_NUMBER | WS_BORDER | WS_TABSTOP, 130, 165, 24, 12, IDC_SET_REFRESH_SEC, L"EDIT", L"");
     addItem(UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS, 0, 0, 0, 0, IDC_SET_REFRESH_SPIN, UPDOWN_CLASSW, L"");
     addItem(SS_LEFT, 168, 168, 40, 8, 0xFFFF, L"STATIC", L"seconds");
+    addItem(BS_AUTOCHECKBOX | WS_TABSTOP, 16, 194, 240, 10, IDC_SET_FORCE_SIZE, L"BUTTON", L"Force window size (bypass OS size constraints)");
 
     // Buttons
-    addItem(BS_DEFPUSHBUTTON | WS_TABSTOP, 116, 240, 42, 14, IDOK, L"BUTTON", L"OK");
-    addItem(BS_PUSHBUTTON | WS_TABSTOP, 164, 240, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
-    addItem(BS_PUSHBUTTON | WS_TABSTOP, 212, 240, 42, 14, IDC_SET_APPLY, L"BUTTON", L"Apply");
+    addItem(BS_DEFPUSHBUTTON | WS_TABSTOP, 116, 254, 42, 14, IDOK, L"BUTTON", L"OK");
+    addItem(BS_PUSHBUTTON | WS_TABSTOP, 164, 254, 42, 14, IDCANCEL, L"BUTTON", L"Cancel");
+    addItem(BS_PUSHBUTTON | WS_TABSTOP, 212, 254, 42, 14, IDC_SET_APPLY, L"BUTTON", L"Apply");
 
     HWND hParent = m_hWnd ? m_hWnd : nullptr;
 
@@ -2850,6 +2982,7 @@ void MainWindow::ShowSettingsDialog() {
         settings.restoreShowState = data.restoreShowState;
         settings.autoRefresh = data.autoRefresh;
         settings.autoRefreshSeconds = data.autoRefreshSeconds;
+        settings.forceWindowSize = data.forceWindowSize;
 
         if (startupChanged) {
             sm->SetRunAtStartup(data.runAtStartup); // handles registry + saves
