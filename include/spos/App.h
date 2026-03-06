@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <memory>
+#include <string>
 
 class TrayIcon;
 class ProfileManager;
@@ -16,7 +17,7 @@ class App {
 public:
     static App& Instance();
 
-    int Run(HINSTANCE hInstance, int nCmdShow);
+    int Run(HINSTANCE hInstance, int nCmdShow, const std::wstring& autoLoadProfile = L"");
     void Quit();
 
     HINSTANCE GetInstance() const;
@@ -35,6 +36,7 @@ private:
     bool Initialize(HINSTANCE hInstance);
     void Shutdown();
     void MessageLoop();
+    void LoadProfileByName(const std::wstring& profileName);
 
     HINSTANCE m_hInstance = nullptr;
     HWND m_hWndHidden = nullptr;
@@ -47,6 +49,7 @@ private:
     std::unique_ptr<PersistentPositioner> m_persistentPositioner;
     std::unique_ptr<AppLauncher> m_appLauncher;
     std::unique_ptr<LaunchStatusDialog> m_launchStatusDlg;
+    std::wstring m_autoLoadProfile;
 
     static LRESULT CALLBACK HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };

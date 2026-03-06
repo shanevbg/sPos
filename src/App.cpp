@@ -20,8 +20,9 @@ App& App::Instance() {
 App::App() = default;
 App::~App() = default;
 
-int App::Run(HINSTANCE hInstance, int nCmdShow) {
+int App::Run(HINSTANCE hInstance, int nCmdShow, const std::wstring& autoLoadProfile) {
     (void)nCmdShow;
+    m_autoLoadProfile = autoLoadProfile;
 
     if (!Initialize(hInstance)) {
         Shutdown();
@@ -81,10 +82,17 @@ bool App::Initialize(HINSTANCE hInstance) {
     m_hMutex = CreateMutexW(nullptr, TRUE, Constants::APP_MUTEX);
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         LOG_WARN(L"Another instance of sPos is already running");
-        // Find the existing hidden window and tell it to show
         HWND hExisting = FindWindowExW(HWND_MESSAGE, nullptr, Constants::APP_WINDOW_CLASS, nullptr);
         if (hExisting) {
-            PostMessageW(hExisting, WM_COMMAND, Constants::IDM_OPEN, 1);
+            if (!m_autoLoadProfile.empty()) {
+                COPYDATASTRUCT cds = {};
+                cds.dwData = 1;  // 1 = load profile
+                cds.cbData = (DWORD)((m_autoLoadProfile.size() + 1) * sizeof(wchar_t));
+                cds.lpData = (PVOID)m_autoLoadProfile.c_str();
+                SendMessageW(hExisting, WM_COPYDATA, 0, (LPARAM)&cds);
+            } else {
+                PostMessageW(hExisting, WM_COMMAND, Constants::IDM_OPEN, 1);
+            }
         }
         return false;
     }
@@ -150,6 +158,12 @@ bool App::Initialize(HINSTANCE hInstance) {
     }
 
     LOG_INFO(L"sPos %s initialized", Constants::APP_VERSION);
+
+    // Auto-load profile if specified via CLI
+    if (!m_autoLoadProfile.empty()) {
+        PostMessageW(m_hWndHidden, WM_APP + 200, 0, 0);
+    }
+
     return true;
 }
 
@@ -394,6 +408,24 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
         }
 
+        case WM_COPYDATA: {
+            if (!app) break;
+            auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lParam);
+            if (cds && cds->dwData == 1 && cds->lpData && cds->cbData > 0) {
+                std::wstring profileName(reinterpret_cast<const wchar_t*>(cds->lpData));
+                app->LoadProfileByName(profileName);
+            }
+            return TRUE;
+        }
+
+        case WM_APP + 200: {
+            if (app && !app->m_autoLoadProfile.empty()) {
+                app->LoadProfileByName(app->m_autoLoadProfile);
+                app->m_autoLoadProfile.clear();
+            }
+            return 0;
+        }
+
         case WM_DISPLAYCHANGE:
             LOG_INFO(L"Display configuration changed (%ux%u)",
                      (UINT)LOWORD(lParam), (UINT)HIWORD(lParam));
@@ -405,4 +437,42 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     }
 
     return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+void App::LoadProfileByName(const std::wstring& profileName) {
+    if (!m_profileManager) return;
+
+    const auto* profile = m_profileManager->GetProfile(profileName);
+    if (!profile) {
+        LOG_WARN(L"Profile '%s' not found", profileName.c_str());
+        return;
+    }
+
+    m_profileManager->SetLastUsedProfile(profileName);
+    auto& s = m_settingsManager->GetSettings();
+    auto result = WindowArranger::RestoreProfile(*profile, s.restoreShowState, s.hideExcludedExes);
+
+    // Launch unmatched apps
+    if (!result.unmatchedWindows.empty() && m_appLauncher) {
+        std::vector<LaunchAppEntry> entries;
+        for (auto& w : result.unmatchedWindows) {
+            LaunchAppEntry e;
+            e.savedState = w;
+            entries.push_back(std::move(e));
+        }
+        m_appLauncher->StartLaunch(m_hWndHidden, std::move(entries));
+
+        if (!m_launchStatusDlg)
+            m_launchStatusDlg = std::make_unique<LaunchStatusDialog>();
+        m_launchStatusDlg->Show(m_hWndHidden, profileName,
+            m_appLauncher.get(), false,
+            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT),
+            GetSysColor(COLOR_BTNFACE), GetSysColor(COLOR_BTNTEXT));
+    }
+
+    wchar_t notif[256];
+    _snwprintf_s(notif, _countof(notif), _TRUNCATE,
+        L"Restored %d/%d windows from '%s'", result.restored, result.totalSaved, profileName.c_str());
+    if (m_trayIcon) m_trayIcon->ShowBalloonNotification(L"sPos", notif);
 }
