@@ -1,11 +1,36 @@
 #include "spos/WindowArranger.h"
 #include "spos/WindowEnumerator.h"
+#include "spos/App.h"
+#include "spos/PersistentPositioner.h"
 #include "spos/Log.h"
 
 #include <dwmapi.h>
 #include <algorithm>
 #include <map>
 #include <set>
+#include <cwctype>
+
+// Simple wildcard matcher supporting * and ? for wide strings
+static bool WildcardMatch(const wchar_t* text, const wchar_t* pattern) {
+    const wchar_t* star = nullptr;
+    const wchar_t* textBacktrack = nullptr;
+    while (*text) {
+        if (*pattern == L'?' || towlower(*pattern) == towlower(*text)) {
+            ++text;
+            ++pattern;
+        } else if (*pattern == L'*') {
+            star = pattern++;
+            textBacktrack = text;
+        } else if (star) {
+            pattern = star + 1;
+            text = ++textBacktrack;
+        } else {
+            return false;
+        }
+    }
+    while (*pattern == L'*') ++pattern;
+    return *pattern == L'\0';
+}
 
 WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         const ProfileData& profile, bool restoreShowState,
@@ -15,6 +40,33 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
 
     auto matches = MatchWindows(profile.windows);
     result.notFound = result.totalSaved - (int)matches.size();
+
+    // Build set of matched saved window indices
+    std::set<int> matchedIndices;
+    for (const auto& [hWnd, state] : matches) {
+        for (int i = 0; i < (int)profile.windows.size(); ++i) {
+            if (profile.windows[i].exePath == state.exePath &&
+                profile.windows[i].zOrder == state.zOrder) {
+                matchedIndices.insert(i);
+                break;
+            }
+        }
+    }
+
+    // Collect unmatched windows (candidates for launching)
+    for (int i = 0; i < (int)profile.windows.size(); ++i) {
+        if (matchedIndices.count(i) == 0) {
+            result.unmatchedWindows.push_back(profile.windows[i]);
+        }
+    }
+
+    // Windows with moveExisting=false should always be launched new
+    for (int i = 0; i < (int)profile.windows.size(); ++i) {
+        if (!profile.windows[i].moveExisting && matchedIndices.count(i) > 0) {
+            result.unmatchedWindows.push_back(profile.windows[i]);
+            // Don't remove from matches — still position the existing one
+        }
+    }
 
     if (matches.empty()) {
         LOG_WARN(L"No matching windows found for profile '%s'", profile.name.c_str());
@@ -119,6 +171,16 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
             ShowWindow(hWnd, SW_MAXIMIZE);
         } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
             ShowWindow(hWnd, SW_MINIMIZE);
+        }
+    }
+
+    // Track volatile windows for persistent positioning
+    auto* positioner = App::Instance().GetPersistentPositioner();
+    if (positioner) {
+        for (const auto& [hWnd, state] : matches) {
+            if (state.isVolatile && state.persistMode != PersistMode::None) {
+                positioner->TrackWindow(hWnd, state, state.persistMode);
+            }
         }
     }
 
@@ -325,14 +387,43 @@ int WindowArranger::CalculateMatchScore(const WindowInfo& current, const SavedWi
     // Class name match
     if (current.className == saved.className) score += 50;
 
-    // Title similarity (simple prefix/substring match)
-    if (!current.title.empty() && !saved.windowTitle.empty()) {
-        if (current.title == saved.windowTitle) {
-            score += 30;
-        } else if (current.title.find(saved.windowTitle) != std::wstring::npos ||
-                   saved.windowTitle.find(current.title) != std::wstring::npos) {
-            score += 15;
+    // Title scoring based on match mode
+    switch (saved.titleMatchMode) {
+        case TitleMatchMode::Ignore:
+            // No title contribution — match on exe+class only
+            break;
+        case TitleMatchMode::Contains: {
+            const auto& pattern = saved.titlePattern.empty() ? saved.windowTitle : saved.titlePattern;
+            if (!pattern.empty() && !current.title.empty()) {
+                // Case-insensitive substring search
+                std::wstring lowerTitle = current.title;
+                std::wstring lowerPattern = pattern;
+                for (auto& c : lowerTitle) c = towlower(c);
+                for (auto& c : lowerPattern) c = towlower(c);
+                if (lowerTitle.find(lowerPattern) != std::wstring::npos)
+                    score += 25;
+            }
+            break;
         }
+        case TitleMatchMode::Pattern: {
+            const auto& pattern = saved.titlePattern.empty() ? saved.windowTitle : saved.titlePattern;
+            if (!pattern.empty() && !current.title.empty()) {
+                if (WildcardMatch(current.title.c_str(), pattern.c_str()))
+                    score += 30;
+            }
+            break;
+        }
+        case TitleMatchMode::Exact:
+        default:
+            if (!current.title.empty() && !saved.windowTitle.empty()) {
+                if (current.title == saved.windowTitle) {
+                    score += 30;
+                } else if (current.title.find(saved.windowTitle) != std::wstring::npos ||
+                           saved.windowTitle.find(current.title) != std::wstring::npos) {
+                    score += 15;
+                }
+            }
+            break;
     }
 
     // Position proximity for multi-instance disambiguation (e.g. multiple Edge windows)

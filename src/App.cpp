@@ -8,6 +8,8 @@
 #include "spos/MainWindow.h"
 #include "spos/SettingsManager.h"
 #include "spos/HotkeyManager.h"
+#include "spos/PersistentPositioner.h"
+#include "spos/AppLauncher.h"
 
 App& App::Instance() {
     static App instance;
@@ -31,6 +33,19 @@ int App::Run(HINSTANCE hInstance, int nCmdShow) {
 }
 
 void App::Quit() {
+    // Warn about volatile windows before quitting
+    if (m_persistentPositioner && m_persistentPositioner->HasVolatileWindows() &&
+        m_settingsManager && m_settingsManager->GetSettings().warnVolatileOnExit) {
+        int count = m_persistentPositioner->TrackedCount();
+        wchar_t msg[256];
+        _snwprintf_s(msg, _countof(msg), _TRUNCATE,
+            L"%d volatile window(s) are being tracked.\n"
+            L"They may revert to their original size/position when sPos exits.\n\n"
+            L"Exit anyway?", count);
+        int result = MessageBoxW(m_hWndHidden, msg, L"sPos - Volatile Windows",
+                                 MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+        if (result != IDYES) return;
+    }
     PostQuitMessage(0);
 }
 
@@ -48,6 +63,14 @@ ProfileManager* App::GetProfileManager() const {
 
 SettingsManager* App::GetSettingsManager() const {
     return m_settingsManager.get();
+}
+
+PersistentPositioner* App::GetPersistentPositioner() const {
+    return m_persistentPositioner.get();
+}
+
+AppLauncher* App::GetAppLauncher() const {
+    return m_appLauncher.get();
 }
 
 bool App::Initialize(HINSTANCE hInstance) {
@@ -106,6 +129,12 @@ bool App::Initialize(HINSTANCE hInstance) {
         m_profileManager->SetLastUsedProfile(settings.lastUsedProfile);
     }
 
+    m_persistentPositioner = std::make_unique<PersistentPositioner>();
+    m_appLauncher = std::make_unique<AppLauncher>();
+
+    // Start polling timer if any polling-mode windows will be tracked
+    m_persistentPositioner->StartPollingTimer(m_hWndHidden, settings.persistPollIntervalMs);
+
     m_mainWindow = std::make_unique<MainWindow>(m_hInstance);
 
     m_hotkeyManager = std::make_unique<HotkeyManager>(m_hWndHidden);
@@ -130,6 +159,8 @@ void App::Shutdown() {
         m_settingsManager->Save();
     }
 
+    m_appLauncher.reset();
+    m_persistentPositioner.reset();
     m_hotkeyManager.reset();
     m_mainWindow.reset();
     m_trayIcon.reset();
@@ -207,6 +238,17 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                             _snwprintf_s(notif, _countof(notif), _TRUNCATE,
                                 L"Restored %d/%d windows", result.restored, result.totalSaved);
                             app->m_trayIcon->ShowBalloonNotification(L"sPos", notif);
+
+                            // Launch unmatched apps
+                            if (!result.unmatchedWindows.empty() && app->m_appLauncher) {
+                                std::vector<LaunchAppEntry> entries;
+                                for (auto& w : result.unmatchedWindows) {
+                                    LaunchAppEntry e;
+                                    e.savedState = w;
+                                    entries.push_back(std::move(e));
+                                }
+                                app->m_appLauncher->StartLaunch(hWnd, std::move(entries));
+                            }
                         }
                     }
                 }
@@ -248,6 +290,17 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                                 L"Restored %d/%d windows from '%s'",
                                 result.restored, result.totalSaved, names[idx].c_str());
                             app->m_trayIcon->ShowBalloonNotification(L"sPos", notif);
+
+                            // Launch unmatched apps
+                            if (!result.unmatchedWindows.empty() && app->m_appLauncher) {
+                                std::vector<LaunchAppEntry> entries;
+                                for (auto& w : result.unmatchedWindows) {
+                                    LaunchAppEntry e;
+                                    e.savedState = w;
+                                    entries.push_back(std::move(e));
+                                }
+                                app->m_appLauncher->StartLaunch(hWnd, std::move(entries));
+                            }
                         }
                     }
                 }
@@ -257,6 +310,57 @@ LRESULT CALLBACK App::HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
                 }
             } else if (cmdId == Constants::IDM_EXIT) {
                 app->Quit();
+            }
+            return 0;
+        }
+
+        case WM_TIMER: {
+            if (!app || !app->m_persistentPositioner) break;
+            UINT_PTR timerId = wParam;
+            if (timerId == 49999) {
+                app->m_persistentPositioner->PollCheck();
+            } else if (timerId >= 50000) {
+                app->m_persistentPositioner->HandleDebounceTimer(timerId);
+            }
+            return 0;
+        }
+
+        case AppLauncher::WM_LAUNCH_STATUS: {
+            if (!app || !app->m_appLauncher) break;
+            int idx = (int)wParam;
+            LaunchAppStatus status = (LaunchAppStatus)lParam;
+            if (status == LaunchAppStatus::Found) {
+                auto& entry = app->m_appLauncher->GetEntry(idx);
+                if (entry.foundHwnd) {
+                    const auto& target = entry.savedState.normalRect;
+                    WindowArranger::ForceSetWindowPos(entry.foundHwnd,
+                        target.x, target.y, target.width, target.height);
+
+                    // Track volatile windows
+                    if (entry.savedState.isVolatile &&
+                        entry.savedState.persistMode != PersistMode::None &&
+                        app->m_persistentPositioner) {
+                        app->m_persistentPositioner->TrackWindow(
+                            entry.foundHwnd, entry.savedState, entry.savedState.persistMode);
+                    }
+                }
+            }
+            return 0;
+        }
+
+        case AppLauncher::WM_LAUNCH_DONE: {
+            if (app && app->m_trayIcon && app->m_appLauncher) {
+                int found = 0, failed = 0;
+                for (const auto& e : app->m_appLauncher->GetEntries()) {
+                    if (e.status == LaunchAppStatus::Found) found++;
+                    else if (e.status == LaunchAppStatus::Failed) failed++;
+                }
+                if (found > 0 || failed > 0) {
+                    wchar_t notif[256];
+                    _snwprintf_s(notif, _countof(notif), _TRUNCATE,
+                        L"Launched %d app(s), %d failed", found, failed);
+                    app->m_trayIcon->ShowBalloonNotification(L"sPos", notif);
+                }
             }
             return 0;
         }

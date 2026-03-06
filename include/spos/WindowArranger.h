@@ -13,6 +13,8 @@ public:
         int restored = 0;
         int notFound = 0;
         int failed = 0;
+        int launched = 0;
+        std::vector<SavedWindowState> unmatchedWindows;
     };
     static RestoreResult RestoreProfile(const ProfileData& profile, bool restoreShowState = true,
                                         const std::vector<std::wstring>& hideExcludedExes = {});

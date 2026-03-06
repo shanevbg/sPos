@@ -8,6 +8,8 @@ class ProfileManager;
 class MainWindow;
 class SettingsManager;
 class HotkeyManager;
+class PersistentPositioner;
+class AppLauncher;
 
 class App {
 public:
@@ -20,6 +22,8 @@ public:
     HWND GetHiddenWindow() const;
     ProfileManager* GetProfileManager() const;
     SettingsManager* GetSettingsManager() const;
+    PersistentPositioner* GetPersistentPositioner() const;
+    AppLauncher* GetAppLauncher() const;
 
 private:
     App();
@@ -39,6 +43,8 @@ private:
     std::unique_ptr<MainWindow> m_mainWindow;
     std::unique_ptr<SettingsManager> m_settingsManager;
     std::unique_ptr<HotkeyManager> m_hotkeyManager;
+    std::unique_ptr<PersistentPositioner> m_persistentPositioner;
+    std::unique_ptr<AppLauncher> m_appLauncher;
 
     static LRESULT CALLBACK HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 };
