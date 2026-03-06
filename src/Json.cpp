@@ -67,13 +67,43 @@ static WindowShowState StringToShowState(const std::string& s) {
     return WindowShowState::Normal;
 }
 
+static std::string TitleMatchModeToString(TitleMatchMode mode) {
+    switch (mode) {
+        case TitleMatchMode::Contains: return "contains";
+        case TitleMatchMode::Ignore:   return "ignore";
+        case TitleMatchMode::Pattern:  return "pattern";
+        default:                       return "exact";
+    }
+}
+
+static TitleMatchMode StringToTitleMatchMode(const std::string& s) {
+    if (s == "contains") return TitleMatchMode::Contains;
+    if (s == "ignore")   return TitleMatchMode::Ignore;
+    if (s == "pattern")  return TitleMatchMode::Pattern;
+    return TitleMatchMode::Exact;
+}
+
+static std::string PersistModeToString(PersistMode mode) {
+    switch (mode) {
+        case PersistMode::WinEvent: return "winevent";
+        case PersistMode::Polling:  return "polling";
+        default:                    return "none";
+    }
+}
+
+static PersistMode StringToPersistMode(const std::string& s) {
+    if (s == "winevent") return PersistMode::WinEvent;
+    if (s == "polling")  return PersistMode::Polling;
+    return PersistMode::None;
+}
+
 nlohmann::json ProfileToJson(const ProfileData& profile) {
     nlohmann::json j;
     j["name"] = WideToUtf8(profile.name);
     j["description"] = WideToUtf8(profile.description);
     j["createdAt"] = TimePointToIso(profile.createdAt);
     j["modifiedAt"] = TimePointToIso(profile.modifiedAt);
-    j["version"] = 1;
+    j["version"] = 2;
 
     auto& windows = j["windows"];
     windows = nlohmann::json::array();
@@ -91,6 +121,15 @@ nlohmann::json ProfileToJson(const ProfileData& profile) {
             {"workArea", RectToJson(w.monitorWorkArea)}
         };
         wj["dpiAtSave"] = w.dpiAtSave;
+        wj["titleMatchMode"] = TitleMatchModeToString(w.titleMatchMode);
+        if (!w.titlePattern.empty())
+            wj["titlePattern"] = WideToUtf8(w.titlePattern);
+        wj["isVolatile"] = w.isVolatile;
+        wj["persistMode"] = PersistModeToString(w.persistMode);
+        if (!w.cliArguments.empty())
+            wj["cliArguments"] = WideToUtf8(w.cliArguments);
+        wj["launchAsAdmin"] = w.launchAsAdmin;
+        wj["moveExisting"] = w.moveExisting;
         windows.push_back(std::move(wj));
     }
 
@@ -120,6 +159,14 @@ ProfileData JsonToProfile(const nlohmann::json& j) {
                 w.monitorDeviceName = Utf8ToWide(mj.value("deviceName", ""));
                 w.monitorWorkArea = JsonToRect(mj.value("workArea", nlohmann::json::object()));
             }
+
+            w.titleMatchMode = StringToTitleMatchMode(wj.value("titleMatchMode", "exact"));
+            w.titlePattern = Utf8ToWide(wj.value("titlePattern", ""));
+            w.isVolatile = wj.value("isVolatile", false);
+            w.persistMode = StringToPersistMode(wj.value("persistMode", "none"));
+            w.cliArguments = Utf8ToWide(wj.value("cliArguments", ""));
+            w.launchAsAdmin = wj.value("launchAsAdmin", false);
+            w.moveExisting = wj.value("moveExisting", true);
 
             profile.windows.push_back(std::move(w));
         }
