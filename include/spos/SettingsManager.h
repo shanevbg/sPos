@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include "WindowState.h"
 
 struct HotkeyBinding {
     int id = 0;
@@ -42,6 +43,14 @@ struct AppSettings {
     // Executables excluded from hide during profile restore
     // (some apps like Chrome can't recover from being hidden)
     std::vector<std::wstring> hideExcludedExes;
+
+    // Persistent positioning defaults
+    PersistMode defaultPersistMode = PersistMode::WinEvent;
+    int persistPollIntervalMs = 1000;
+    bool warnVolatileOnExit = true;
+
+    // Whether the spos:// URI scheme has been registered
+    bool uriSchemeRegistered = false;
 };
 
 class SettingsManager {

@@ -43,6 +43,18 @@ void SettingsManager::Load() {
         m_settings.forceWindowSize = j.value("forceWindowSize", true);
         if (m_settings.autoRefreshSeconds < 2) m_settings.autoRefreshSeconds = 2;
 
+        // Persistent positioning settings
+        {
+            std::string pm = j.value("defaultPersistMode", "winevent");
+            if (pm == "polling") m_settings.defaultPersistMode = PersistMode::Polling;
+            else if (pm == "none") m_settings.defaultPersistMode = PersistMode::None;
+            else m_settings.defaultPersistMode = PersistMode::WinEvent;
+        }
+        m_settings.persistPollIntervalMs = j.value("persistPollIntervalMs", 1000);
+        if (m_settings.persistPollIntervalMs < 100) m_settings.persistPollIntervalMs = 100;
+        m_settings.warnVolatileOnExit = j.value("warnVolatileOnExit", true);
+        m_settings.uriSchemeRegistered = j.value("uriSchemeRegistered", false);
+
         if (j.contains("hideExcludedExes") && j["hideExcludedExes"].is_array()) {
             m_settings.hideExcludedExes.clear();
             for (const auto& ex : j["hideExcludedExes"]) {
@@ -106,6 +118,17 @@ void SettingsManager::Save() {
     j["autoRefreshSeconds"] = m_settings.autoRefreshSeconds;
     j["confirmCenterAction"] = m_settings.confirmCenterAction;
     j["forceWindowSize"] = m_settings.forceWindowSize;
+
+    // Persistent positioning settings
+    {
+        std::string pm = "winevent";
+        if (m_settings.defaultPersistMode == PersistMode::Polling) pm = "polling";
+        else if (m_settings.defaultPersistMode == PersistMode::None) pm = "none";
+        j["defaultPersistMode"] = pm;
+    }
+    j["persistPollIntervalMs"] = m_settings.persistPollIntervalMs;
+    j["warnVolatileOnExit"] = m_settings.warnVolatileOnExit;
+    j["uriSchemeRegistered"] = m_settings.uriSchemeRegistered;
 
     j["hideExcludedExes"] = nlohmann::json::array();
     for (const auto& ex : m_settings.hideExcludedExes) {

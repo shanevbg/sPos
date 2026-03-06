@@ -134,6 +134,38 @@ bool App::Initialize(HINSTANCE hInstance) {
 
     // Sync last-used profile from settings
     auto& settings = m_settingsManager->GetSettings();
+
+    // Register spos:// URI scheme on first run
+    if (!settings.uriSchemeRegistered) {
+        wchar_t exePath[MAX_PATH];
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+
+        HKEY hKey = nullptr;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\spos", 0, nullptr,
+                            0, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+            const wchar_t* desc = L"URL:sPos Protocol";
+            RegSetValueExW(hKey, nullptr, 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(desc), (DWORD)((wcslen(desc) + 1) * sizeof(wchar_t)));
+            const wchar_t* empty = L"";
+            RegSetValueExW(hKey, L"URL Protocol", 0, REG_SZ,
+                reinterpret_cast<const BYTE*>(empty), (DWORD)sizeof(wchar_t));
+            RegCloseKey(hKey);
+
+            HKEY hCmd = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\spos\\shell\\open\\command",
+                                0, nullptr, 0, KEY_WRITE, nullptr, &hCmd, nullptr) == ERROR_SUCCESS) {
+                std::wstring cmd = L"\"" + std::wstring(exePath) + L"\" --uri \"%1\"";
+                RegSetValueExW(hCmd, nullptr, 0, REG_SZ,
+                    reinterpret_cast<const BYTE*>(cmd.c_str()), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+                RegCloseKey(hCmd);
+            }
+
+            settings.uriSchemeRegistered = true;
+            m_settingsManager->Save();
+            LOG_INFO(L"Registered spos:// URI scheme");
+        }
+    }
+
     if (!settings.lastUsedProfile.empty()) {
         m_profileManager->SetLastUsedProfile(settings.lastUsedProfile);
     }
