@@ -108,7 +108,7 @@ Right-click any window in the list:
 | Save to Profile... | Add this window's position to existing profiles |
 | Load from Profile... | Find and restore this window's position from saved profiles |
 | Hide Window | Hide the window (make it invisible) |
-| Exclude/Remove from Hide | Toggle whether this app is excluded from the hide phase during profile restore |
+| Exclude/Remove from Hide | Toggle whether this app is excluded from hiding (for manual Hide and Unhide/Re-hide) |
 
 ### Arrangement and Utility Buttons
 
@@ -321,8 +321,6 @@ Cascade arranges windows in a staircase pattern, each offset down and to the rig
 
 ## Hide / Unhide
 
-During profile restore, sPos temporarily hides windows to prevent Windows from interfering with repositioning. Some applications (like Chrome) can misbehave when hidden. Use the right-click menu to add such applications to the **hide exclusion list** — excluded apps skip the hide phase during restore.
-
 ### Manual Hide/Unhide
 
 - **Hide Window** (right-click menu): Manually hide a specific window
@@ -375,12 +373,11 @@ When you load a profile, sPos executes a multi-phase restore:
 
 1. **Match** — Find running windows that match saved entries (by exe path, window class, title, and position proximity)
 2. **Launch** — Start any missing applications (volatile windows with no running match)
-3. **Hide** — Hide all windows being restored (unless excluded) to prevent Windows from interfering
-4. **Batch Move** — Use `DeferWindowPos` to reposition all windows atomically
-5. **Fallback** — If the batch fails, reposition windows individually with `ForceSetWindowPos` + IntelliSize
-6. **Z-Order** — Stack windows in their saved front-to-back order
-7. **Show** — Make windows visible again, restoring maximized/minimized state if enabled
-8. **Track** — Start persistent positioning for any windows configured with WinEvent or Polling mode
+3. **Un-maximize/minimize** — Restore any maximized or minimized windows to their normal state
+4. **Move** — Reposition each window using `ForceSetWindowPos` with IntelliSize (iterative convergence to handle OS size constraints)
+5. **Z-Order** — Stack windows in their saved front-to-back order
+6. **Show State** — Re-apply maximized/minimized state if the profile saved it that way
+7. **Track** — Start persistent positioning for any windows configured with WinEvent or Polling mode
 
 ---
 

@@ -106,22 +106,8 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
             hideable.push_back(m);
     }
 
-    // Phase 1: Hide hideable windows and un-maximize/un-minimize them.
-    for (auto& [hWnd, state] : hideable) {
-        ShowWindow(hWnd, SW_HIDE);
-
-        WINDOWPLACEMENT wp = {};
-        wp.length = sizeof(wp);
-        if (GetWindowPlacement(hWnd, &wp)) {
-            if (wp.showCmd == SW_SHOWMINIMIZED || wp.showCmd == SW_SHOWMAXIMIZED) {
-                ShowWindow(hWnd, SW_RESTORE);
-                ShowWindow(hWnd, SW_HIDE);
-            }
-        }
-    }
-
-    // For excluded windows, just restore from max/min without hiding
-    for (auto& [hWnd, state] : excluded) {
+    // Restore from maximized/minimized state first (all windows)
+    for (auto& [hWnd, state] : matches) {
         WINDOWPLACEMENT wp = {};
         wp.length = sizeof(wp);
         if (GetWindowPlacement(hWnd, &wp)) {
@@ -131,23 +117,17 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         }
     }
 
-    // Phase 2: Batch move hideable windows (hidden, no OS interference)
-    int moved = BatchMoveWindows(hideable);
-    // Move excluded windows individually (they're still visible)
-    for (auto& [hWnd, state] : excluded) {
-        auto targetRect = AdjustForDwmBorders(hWnd, state.normalRect);
-        UINT targetDpi = GetDpiForWindow(hWnd);
-        if (state.dpiAtSave != targetDpi && state.dpiAtSave > 0) {
-            targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, targetDpi);
-        }
-        if (ForceSetWindowPos(hWnd, targetRect.x, targetRect.y,
-                         targetRect.width, targetRect.height))
+    // Move all windows using ForceSetWindowPos (IntelliSize) on visible windows
+    int moved = 0;
+    for (auto& [hWnd, state] : matches) {
+        if (ForceSetWindowPos(hWnd, state.normalRect.x, state.normalRect.y,
+                         state.normalRect.width, state.normalRect.height))
             moved++;
     }
     result.failed = (int)matches.size() - moved;
     result.restored = moved;
 
-    // Phase 3: Restore z-order (all windows)
+    // Restore z-order
     HWND hWndInsertAfter = HWND_TOP;
     for (const auto& [hWnd, state] : matches) {
         SetWindowPos(hWnd, hWndInsertAfter, 0, 0, 0, 0,
@@ -155,18 +135,8 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         hWndInsertAfter = hWnd;
     }
 
-    // Phase 4: Show hideable windows, apply show state to all
-    for (const auto& [hWnd, state] : hideable) {
-        if (restoreShowState && state.showState == WindowShowState::Maximized) {
-            ShowWindow(hWnd, SW_SHOWMAXIMIZED);
-        } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
-            ShowWindow(hWnd, SW_SHOWMINIMIZED);
-        } else {
-            ShowWindow(hWnd, SW_SHOWNOACTIVATE);
-        }
-    }
-    // Apply show state to excluded (already visible)
-    for (const auto& [hWnd, state] : excluded) {
+    // Apply show state
+    for (const auto& [hWnd, state] : matches) {
         if (restoreShowState && state.showState == WindowShowState::Maximized) {
             ShowWindow(hWnd, SW_MAXIMIZE);
         } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
@@ -294,8 +264,6 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
             targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, currentDpi);
         }
 
-        // No DWM border adjustment needed - saved rect from GetWindowRect
-        // already includes the full window frame with invisible borders
         ops.push_back({hWnd, targetRect});
     }
 
@@ -308,7 +276,7 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
             hdwp = DeferWindowPos(hdwp, op.hWnd, nullptr,
                                   op.targetRect.x, op.targetRect.y,
                                   op.targetRect.width, op.targetRect.height,
-                                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                                  SWP_NOZORDER | SWP_NOACTIVATE);
             if (!hdwp) { batchOk = false; break; }
         }
         if (batchOk) {
@@ -318,16 +286,17 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
 
     if (batchOk) return (int)ops.size();
 
-    // Fallback: individual ForceSetWindowPos for each window
+    // Fallback: individual SetWindowPos for each window
     LOG_WARN(L"DeferWindowPos batch failed, falling back to individual SetWindowPos");
     int succeeded = 0;
     for (const auto& op : ops) {
-        if (ForceSetWindowPos(op.hWnd,
+        if (SetWindowPos(op.hWnd, nullptr,
                          op.targetRect.x, op.targetRect.y,
-                         op.targetRect.width, op.targetRect.height)) {
+                         op.targetRect.width, op.targetRect.height,
+                         SWP_NOZORDER | SWP_NOACTIVATE)) {
             ++succeeded;
         } else {
-            LOG_WARN(L"ForceSetWindowPos failed for HWND %p: %u", (void*)op.hWnd, GetLastError());
+            LOG_WARN(L"SetWindowPos failed for HWND %p: %u", (void*)op.hWnd, GetLastError());
         }
     }
     return succeeded;
@@ -501,6 +470,13 @@ bool WindowArranger::ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h, UI
     // which is where DefWindowProc consults WM_GETMINMAXINFO and enforces size
     // constraints. This allows windows to be sized beyond their monitor boundaries.
     UINT actualFlags = force ? (flags | SWP_NOSENDCHANGING) : flags;
+
+    // If the window is hidden, just do a single SetWindowPos — the IntelliSize
+    // verification loop uses GetWindowRect which can return stale data for hidden
+    // windows, causing the corrections to move the window to wrong positions.
+    if (!IsWindowVisible(hWnd)) {
+        return SetWindowPos(hWnd, nullptr, x, y, w, h, actualFlags) != FALSE;
+    }
 
     // IntelliSize: iteratively compensate for OS size constraints.
     // Some windows enforce min/max sizes via WM_GETMINMAXINFO. We detect the
