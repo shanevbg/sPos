@@ -10,6 +10,13 @@
 #include <set>
 #include <cwctype>
 
+// Case-insensitive path normalization for exe matching
+static std::wstring ToLowerW(const std::wstring& s) {
+    std::wstring result = s;
+    for (auto& ch : result) ch = towlower(ch);
+    return result;
+}
+
 // Simple wildcard matcher supporting * and ? for wide strings
 static bool WildcardMatch(const wchar_t* text, const wchar_t* pattern) {
     const wchar_t* star = nullptr;
@@ -308,11 +315,11 @@ WindowArranger::MatchWindows(const std::vector<SavedWindowState>& saved) {
     std::vector<std::pair<HWND, SavedWindowState>> matches;
     std::set<HWND> usedWindows;
 
-    // Group current windows by exe path
+    // Group current windows by exe path (case-insensitive)
     std::map<std::wstring, std::vector<const WindowInfo*>> byExe;
     for (const auto& w : currentWindows) {
         if (!w.exePath.empty()) {
-            byExe[w.exePath].push_back(&w);
+            byExe[ToLowerW(w.exePath)].push_back(&w);
         }
     }
 
@@ -322,7 +329,7 @@ WindowArranger::MatchWindows(const std::vector<SavedWindowState>& saved) {
               [](const auto& a, const auto& b) { return a.zOrder < b.zOrder; });
 
     for (const auto& savedWin : sortedSaved) {
-        auto it = byExe.find(savedWin.exePath);
+        auto it = byExe.find(ToLowerW(savedWin.exePath));
         if (it == byExe.end()) continue;
 
         // Find best match among windows with same exe path
@@ -353,8 +360,8 @@ int WindowArranger::CalculateMatchScore(const WindowInfo& current, const SavedWi
     // Exe path match is the baseline (caller already filtered by exe)
     score += 100;
 
-    // Class name match
-    if (current.className == saved.className) score += 50;
+    // Class name match (case-insensitive)
+    if (ToLowerW(current.className) == ToLowerW(saved.className)) score += 50;
 
     // Title scoring based on match mode
     switch (saved.titleMatchMode) {

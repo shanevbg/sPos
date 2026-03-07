@@ -25,9 +25,6 @@ bool WindowEnumerator::IsRealWindow(HWND hWnd) {
     if (!IsWindowVisible(hWnd)) return false;
     if (!hWnd || hWnd == GetShellWindow()) return false;
 
-    // Skip minimized windows (GetWindowRect returns garbage coords for these)
-    if (IsIconic(hWnd)) return false;
-
     // Skip windows with no title
     int titleLen = GetWindowTextLengthW(hWnd);
     if (titleLen == 0) return false;
