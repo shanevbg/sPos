@@ -2347,22 +2347,24 @@ static INT_PTR CALLBACK ProfileEditDlgProc(HWND hDlg, UINT msg, WPARAM wParam, L
                     data->modified = false;
                 }
 
-                // Restore only checked windows
+                // Restore checked windows (or all if none are checked)
                 HWND hList = GetDlgItem(hDlg, IDC_PE_LIST);
-                ProfileData checkedProfile = data->profile;
-                checkedProfile.windows.clear();
+                ProfileData restoreProfile = data->profile;
+                restoreProfile.windows.clear();
                 int count = ListView_GetItemCount(hList);
                 for (int i = 0; i < count && i < (int)data->profile.windows.size(); ++i) {
                     if (ListView_GetCheckState(hList, i)) {
-                        checkedProfile.windows.push_back(data->profile.windows[i]);
+                        restoreProfile.windows.push_back(data->profile.windows[i]);
                     }
                 }
-                if (!checkedProfile.windows.empty()) {
-                    auto* sm = App::Instance().GetSettingsManager();
-                    if (sm) {
-                        auto& s = sm->GetSettings();
-                        WindowArranger::RestoreProfile(checkedProfile, s.restoreShowState, s.hideExcludedExes);
-                    }
+                // If nothing checked, restore all windows
+                if (restoreProfile.windows.empty())
+                    restoreProfile.windows = data->profile.windows;
+
+                auto* sm = App::Instance().GetSettingsManager();
+                if (sm) {
+                    auto& s = sm->GetSettings();
+                    WindowArranger::RestoreProfile(restoreProfile, s.restoreShowState, s.hideExcludedExes);
                 }
                 return TRUE;
             }
