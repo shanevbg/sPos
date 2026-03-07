@@ -501,16 +501,39 @@ bool WindowArranger::ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h, UI
     // which is where DefWindowProc consults WM_GETMINMAXINFO and enforces size
     // constraints. This allows windows to be sized beyond their monitor boundaries.
     UINT actualFlags = force ? (flags | SWP_NOSENDCHANGING) : flags;
-    SetWindowPos(hWnd, nullptr, x, y, w, h, actualFlags);
 
-    RECT actual = {};
-    GetWindowRect(hWnd, &actual);
-    int actualW = actual.right - actual.left;
-    int actualH = actual.bottom - actual.top;
+    // IntelliSize: iteratively compensate for OS size constraints.
+    // Some windows enforce min/max sizes via WM_GETMINMAXINFO. We detect the
+    // delta between requested and actual, then retry with correction.
+    int adjX = x, adjY = y, adjW = w, adjH = h;
 
-    if (actualW != w || actualH != h) {
-        LOG_WARN(L"ForceSetWindowPos: requested %dx%d, got %dx%d", w, h, actualW, actualH);
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        BOOL ok = SetWindowPos(hWnd, nullptr, adjX, adjY, adjW, adjH, actualFlags);
+        if (!ok) {
+            LOG_WARN(L"ForceSetWindowPos: SetWindowPos failed for HWND %p: %u",
+                     (void*)hWnd, GetLastError());
+            return false;
+        }
+
+        RECT actual = {};
+        GetWindowRect(hWnd, &actual);
+        int gotX = actual.left, gotY = actual.top;
+        int gotW = actual.right - actual.left;
+        int gotH = actual.bottom - actual.top;
+
+        bool posOk = (abs(gotX - x) <= 2 && abs(gotY - y) <= 2);
+        bool sizeOk = (abs(gotW - w) <= 2 && abs(gotH - h) <= 2);
+
+        if (posOk && sizeOk) return true;
+
+        // Apply correction: overshoot by the delta
+        adjX += (x - gotX);
+        adjY += (y - gotY);
+        adjW += (w - gotW);
+        adjH += (h - gotH);
     }
 
-    return (actualW == w && actualH == h);
+    LOG_WARN(L"ForceSetWindowPos: could not converge on %d,%d %dx%d for HWND %p",
+             x, y, w, h, (void*)hWnd);
+    return true; // Still count as success — window was moved, just constrained
 }
