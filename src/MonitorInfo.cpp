@@ -84,27 +84,17 @@ WindowRect MonitorInfo::RemapRect(const SavedWindowState& saved,
         }
     }
 
-    // Monitor not found — clamp to primary monitor
+    // Monitor not found — position at primary monitor origin but preserve dimensions.
+    // Windows may span multiple monitors, so never clamp width/height.
     if (!currentMonitors.empty()) {
         const auto& primary = currentMonitors[0];
         WindowRect result = saved.normalRect;
 
-        // Shift so the window is within the primary monitor's work area
-        int monW = primary.rcWork.right - primary.rcWork.left;
-        int monH = primary.rcWork.bottom - primary.rcWork.top;
-
-        if (result.x + result.width > primary.rcWork.right)
-            result.x = primary.rcWork.right - result.width;
-        if (result.y + result.height > primary.rcWork.bottom)
-            result.y = primary.rcWork.bottom - result.height;
+        // Ensure the window's top-left is at least visible on the primary monitor
         if (result.x < primary.rcWork.left)
             result.x = primary.rcWork.left;
         if (result.y < primary.rcWork.top)
             result.y = primary.rcWork.top;
-
-        // Clamp size if larger than monitor
-        if (result.width > monW) result.width = monW;
-        if (result.height > monH) result.height = monH;
 
         return result;
     }

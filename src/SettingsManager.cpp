@@ -39,7 +39,21 @@ void SettingsManager::Load() {
         m_settings.restoreShowState = j.value("restoreShowState", true);
         m_settings.autoRefresh = j.value("autoRefresh", false);
         m_settings.autoRefreshSeconds = j.value("autoRefreshSeconds", 5);
+        m_settings.confirmCenterAction = j.value("confirmCenterAction", true);
+        m_settings.forceWindowSize = j.value("forceWindowSize", true);
         if (m_settings.autoRefreshSeconds < 2) m_settings.autoRefreshSeconds = 2;
+
+        // Persistent positioning settings
+        {
+            std::string pm = j.value("defaultPersistMode", "winevent");
+            if (pm == "polling") m_settings.defaultPersistMode = PersistMode::Polling;
+            else if (pm == "none") m_settings.defaultPersistMode = PersistMode::None;
+            else m_settings.defaultPersistMode = PersistMode::WinEvent;
+        }
+        m_settings.persistPollIntervalMs = j.value("persistPollIntervalMs", 1000);
+        if (m_settings.persistPollIntervalMs < 100) m_settings.persistPollIntervalMs = 100;
+        m_settings.warnVolatileOnExit = j.value("warnVolatileOnExit", true);
+        m_settings.uriSchemeRegistered = j.value("uriSchemeRegistered", false);
 
         if (j.contains("hideExcludedExes") && j["hideExcludedExes"].is_array()) {
             m_settings.hideExcludedExes.clear();
@@ -102,6 +116,19 @@ void SettingsManager::Save() {
     j["restoreShowState"] = m_settings.restoreShowState;
     j["autoRefresh"] = m_settings.autoRefresh;
     j["autoRefreshSeconds"] = m_settings.autoRefreshSeconds;
+    j["confirmCenterAction"] = m_settings.confirmCenterAction;
+    j["forceWindowSize"] = m_settings.forceWindowSize;
+
+    // Persistent positioning settings
+    {
+        std::string pm = "winevent";
+        if (m_settings.defaultPersistMode == PersistMode::Polling) pm = "polling";
+        else if (m_settings.defaultPersistMode == PersistMode::None) pm = "none";
+        j["defaultPersistMode"] = pm;
+    }
+    j["persistPollIntervalMs"] = m_settings.persistPollIntervalMs;
+    j["warnVolatileOnExit"] = m_settings.warnVolatileOnExit;
+    j["uriSchemeRegistered"] = m_settings.uriSchemeRegistered;
 
     j["hideExcludedExes"] = nlohmann::json::array();
     for (const auto& ex : m_settings.hideExcludedExes) {

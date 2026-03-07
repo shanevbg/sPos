@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include <filesystem>
+#include "WindowState.h"
 
 struct HotkeyBinding {
     int id = 0;
@@ -33,9 +34,23 @@ struct AppSettings {
     bool autoRefresh = false;
     int autoRefreshSeconds = 5;
 
+    // Show confirmation prompt before center/resize actions
+    bool confirmCenterAction = true;
+
+    // Force window sizes past OS constraints (bypass WM_GETMINMAXINFO)
+    bool forceWindowSize = true;
+
     // Executables excluded from hide during profile restore
     // (some apps like Chrome can't recover from being hidden)
     std::vector<std::wstring> hideExcludedExes;
+
+    // Persistent positioning defaults
+    PersistMode defaultPersistMode = PersistMode::WinEvent;
+    int persistPollIntervalMs = 1000;
+    bool warnVolatileOnExit = true;
+
+    // Whether the spos:// URI scheme has been registered
+    bool uriSchemeRegistered = false;
 };
 
 class SettingsManager {

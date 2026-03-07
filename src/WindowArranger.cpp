@@ -1,11 +1,43 @@
 #include "spos/WindowArranger.h"
 #include "spos/WindowEnumerator.h"
+#include "spos/App.h"
+#include "spos/PersistentPositioner.h"
 #include "spos/Log.h"
 
 #include <dwmapi.h>
 #include <algorithm>
 #include <map>
 #include <set>
+#include <cwctype>
+
+// Case-insensitive path normalization for exe matching
+static std::wstring ToLowerW(const std::wstring& s) {
+    std::wstring result = s;
+    for (auto& ch : result) ch = towlower(ch);
+    return result;
+}
+
+// Simple wildcard matcher supporting * and ? for wide strings
+static bool WildcardMatch(const wchar_t* text, const wchar_t* pattern) {
+    const wchar_t* star = nullptr;
+    const wchar_t* textBacktrack = nullptr;
+    while (*text) {
+        if (*pattern == L'?' || towlower(*pattern) == towlower(*text)) {
+            ++text;
+            ++pattern;
+        } else if (*pattern == L'*') {
+            star = pattern++;
+            textBacktrack = text;
+        } else if (star) {
+            pattern = star + 1;
+            text = ++textBacktrack;
+        } else {
+            return false;
+        }
+    }
+    while (*pattern == L'*') ++pattern;
+    return *pattern == L'\0';
+}
 
 WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         const ProfileData& profile, bool restoreShowState,
@@ -15,6 +47,33 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
 
     auto matches = MatchWindows(profile.windows);
     result.notFound = result.totalSaved - (int)matches.size();
+
+    // Build set of matched saved window indices
+    std::set<int> matchedIndices;
+    for (const auto& [hWnd, state] : matches) {
+        for (int i = 0; i < (int)profile.windows.size(); ++i) {
+            if (profile.windows[i].exePath == state.exePath &&
+                profile.windows[i].zOrder == state.zOrder) {
+                matchedIndices.insert(i);
+                break;
+            }
+        }
+    }
+
+    // Collect unmatched windows (candidates for launching)
+    for (int i = 0; i < (int)profile.windows.size(); ++i) {
+        if (matchedIndices.count(i) == 0) {
+            result.unmatchedWindows.push_back(profile.windows[i]);
+        }
+    }
+
+    // Windows with moveExisting=false should always be launched new
+    for (int i = 0; i < (int)profile.windows.size(); ++i) {
+        if (!profile.windows[i].moveExisting && matchedIndices.count(i) > 0) {
+            result.unmatchedWindows.push_back(profile.windows[i]);
+            // Don't remove from matches — still position the existing one
+        }
+    }
 
     if (matches.empty()) {
         LOG_WARN(L"No matching windows found for profile '%s'", profile.name.c_str());
@@ -54,22 +113,8 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
             hideable.push_back(m);
     }
 
-    // Phase 1: Hide hideable windows and un-maximize/un-minimize them.
-    for (auto& [hWnd, state] : hideable) {
-        ShowWindow(hWnd, SW_HIDE);
-
-        WINDOWPLACEMENT wp = {};
-        wp.length = sizeof(wp);
-        if (GetWindowPlacement(hWnd, &wp)) {
-            if (wp.showCmd == SW_SHOWMINIMIZED || wp.showCmd == SW_SHOWMAXIMIZED) {
-                ShowWindow(hWnd, SW_RESTORE);
-                ShowWindow(hWnd, SW_HIDE);
-            }
-        }
-    }
-
-    // For excluded windows, just restore from max/min without hiding
-    for (auto& [hWnd, state] : excluded) {
+    // Restore from maximized/minimized state first (all windows)
+    for (auto& [hWnd, state] : matches) {
         WINDOWPLACEMENT wp = {};
         wp.length = sizeof(wp);
         if (GetWindowPlacement(hWnd, &wp)) {
@@ -79,24 +124,17 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         }
     }
 
-    // Phase 2: Batch move hideable windows (hidden, no OS interference)
-    int moved = BatchMoveWindows(hideable);
-    // Move excluded windows individually (they're still visible)
-    for (auto& [hWnd, state] : excluded) {
-        auto targetRect = AdjustForDwmBorders(hWnd, state.normalRect);
-        UINT targetDpi = GetDpiForWindow(hWnd);
-        if (state.dpiAtSave != targetDpi && state.dpiAtSave > 0) {
-            targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, targetDpi);
-        }
-        if (SetWindowPos(hWnd, nullptr, targetRect.x, targetRect.y,
-                         targetRect.width, targetRect.height,
-                         SWP_NOZORDER | SWP_NOACTIVATE))
+    // Move all windows using ForceSetWindowPos (IntelliSize) on visible windows
+    int moved = 0;
+    for (auto& [hWnd, state] : matches) {
+        if (ForceSetWindowPos(hWnd, state.normalRect.x, state.normalRect.y,
+                         state.normalRect.width, state.normalRect.height))
             moved++;
     }
     result.failed = (int)matches.size() - moved;
     result.restored = moved;
 
-    // Phase 3: Restore z-order (all windows)
+    // Restore z-order
     HWND hWndInsertAfter = HWND_TOP;
     for (const auto& [hWnd, state] : matches) {
         SetWindowPos(hWnd, hWndInsertAfter, 0, 0, 0, 0,
@@ -104,22 +142,22 @@ WindowArranger::RestoreResult WindowArranger::RestoreProfile(
         hWndInsertAfter = hWnd;
     }
 
-    // Phase 4: Show hideable windows, apply show state to all
-    for (const auto& [hWnd, state] : hideable) {
-        if (restoreShowState && state.showState == WindowShowState::Maximized) {
-            ShowWindow(hWnd, SW_SHOWMAXIMIZED);
-        } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
-            ShowWindow(hWnd, SW_SHOWMINIMIZED);
-        } else {
-            ShowWindow(hWnd, SW_SHOWNOACTIVATE);
-        }
-    }
-    // Apply show state to excluded (already visible)
-    for (const auto& [hWnd, state] : excluded) {
+    // Apply show state
+    for (const auto& [hWnd, state] : matches) {
         if (restoreShowState && state.showState == WindowShowState::Maximized) {
             ShowWindow(hWnd, SW_MAXIMIZE);
         } else if (restoreShowState && state.showState == WindowShowState::Minimized) {
             ShowWindow(hWnd, SW_MINIMIZE);
+        }
+    }
+
+    // Track volatile windows for persistent positioning
+    auto* positioner = App::Instance().GetPersistentPositioner();
+    if (positioner) {
+        for (const auto& [hWnd, state] : matches) {
+            if (state.isVolatile && state.persistMode != PersistMode::None) {
+                positioner->TrackWindow(hWnd, state, state.persistMode);
+            }
         }
     }
 
@@ -153,6 +191,35 @@ bool WindowArranger::TileWindowsAllMonitors(bool horizontal) {
         }
     }
     return anySuccess;
+}
+
+bool WindowArranger::TileWindows(const std::vector<HWND>& windows, HMONITOR hMonitor, bool horizontal) {
+    if (windows.empty()) return false;
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMonitor, &mi)) return false;
+
+    UINT flags = horizontal ? MDITILE_HORIZONTAL : MDITILE_VERTICAL;
+    auto copy = windows;
+    WORD count = (WORD)copy.size();
+    WORD result = ::TileWindows(nullptr, flags, &mi.rcWork, count, copy.data());
+    LOG_INFO(L"Tiled %d checked windows on monitor (%s)", count, horizontal ? L"horizontal" : L"vertical");
+    return result != 0;
+}
+
+bool WindowArranger::CascadeWindows(const std::vector<HWND>& windows, HMONITOR hMonitor) {
+    if (windows.empty()) return false;
+
+    MONITORINFO mi = {};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMonitor, &mi)) return false;
+
+    auto copy = windows;
+    WORD count = (WORD)copy.size();
+    WORD result = ::CascadeWindows(nullptr, MDITILE_ZORDER, &mi.rcWork, count, copy.data());
+    LOG_INFO(L"Cascaded %d checked windows on monitor", count);
+    return result != 0;
 }
 
 bool WindowArranger::CascadeWindowsOnMonitor(HMONITOR hMonitor) {
@@ -204,8 +271,6 @@ int WindowArranger::BatchMoveWindows(const std::vector<std::pair<HWND, SavedWind
             targetRect = ScaleRectForDpi(targetRect, state.dpiAtSave, currentDpi);
         }
 
-        // No DWM border adjustment needed - saved rect from GetWindowRect
-        // already includes the full window frame with invisible borders
         ops.push_back({hWnd, targetRect});
     }
 
@@ -250,11 +315,11 @@ WindowArranger::MatchWindows(const std::vector<SavedWindowState>& saved) {
     std::vector<std::pair<HWND, SavedWindowState>> matches;
     std::set<HWND> usedWindows;
 
-    // Group current windows by exe path
+    // Group current windows by exe path (case-insensitive)
     std::map<std::wstring, std::vector<const WindowInfo*>> byExe;
     for (const auto& w : currentWindows) {
         if (!w.exePath.empty()) {
-            byExe[w.exePath].push_back(&w);
+            byExe[ToLowerW(w.exePath)].push_back(&w);
         }
     }
 
@@ -264,7 +329,7 @@ WindowArranger::MatchWindows(const std::vector<SavedWindowState>& saved) {
               [](const auto& a, const auto& b) { return a.zOrder < b.zOrder; });
 
     for (const auto& savedWin : sortedSaved) {
-        auto it = byExe.find(savedWin.exePath);
+        auto it = byExe.find(ToLowerW(savedWin.exePath));
         if (it == byExe.end()) continue;
 
         // Find best match among windows with same exe path
@@ -295,17 +360,46 @@ int WindowArranger::CalculateMatchScore(const WindowInfo& current, const SavedWi
     // Exe path match is the baseline (caller already filtered by exe)
     score += 100;
 
-    // Class name match
-    if (current.className == saved.className) score += 50;
+    // Class name match (case-insensitive)
+    if (ToLowerW(current.className) == ToLowerW(saved.className)) score += 50;
 
-    // Title similarity (simple prefix/substring match)
-    if (!current.title.empty() && !saved.windowTitle.empty()) {
-        if (current.title == saved.windowTitle) {
-            score += 30;
-        } else if (current.title.find(saved.windowTitle) != std::wstring::npos ||
-                   saved.windowTitle.find(current.title) != std::wstring::npos) {
-            score += 15;
+    // Title scoring based on match mode
+    switch (saved.titleMatchMode) {
+        case TitleMatchMode::Ignore:
+            // No title contribution — match on exe+class only
+            break;
+        case TitleMatchMode::Contains: {
+            const auto& pattern = saved.titlePattern.empty() ? saved.windowTitle : saved.titlePattern;
+            if (!pattern.empty() && !current.title.empty()) {
+                // Case-insensitive substring search
+                std::wstring lowerTitle = current.title;
+                std::wstring lowerPattern = pattern;
+                for (auto& c : lowerTitle) c = towlower(c);
+                for (auto& c : lowerPattern) c = towlower(c);
+                if (lowerTitle.find(lowerPattern) != std::wstring::npos)
+                    score += 25;
+            }
+            break;
         }
+        case TitleMatchMode::Pattern: {
+            const auto& pattern = saved.titlePattern.empty() ? saved.windowTitle : saved.titlePattern;
+            if (!pattern.empty() && !current.title.empty()) {
+                if (WildcardMatch(current.title.c_str(), pattern.c_str()))
+                    score += 30;
+            }
+            break;
+        }
+        case TitleMatchMode::Exact:
+        default:
+            if (!current.title.empty() && !saved.windowTitle.empty()) {
+                if (current.title == saved.windowTitle) {
+                    score += 30;
+                } else if (current.title.find(saved.windowTitle) != std::wstring::npos ||
+                           saved.windowTitle.find(current.title) != std::wstring::npos) {
+                    score += 15;
+                }
+            }
+            break;
     }
 
     // Position proximity for multi-instance disambiguation (e.g. multiple Edge windows)
@@ -376,4 +470,53 @@ std::vector<HWND> WindowArranger::GetWindowsOnMonitor(HMONITOR hMonitor) {
     }
 
     return result;
+}
+
+bool WindowArranger::ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h, UINT flags, bool force) {
+    // When force=true, use SWP_NOSENDCHANGING to prevent WM_WINDOWPOSCHANGING,
+    // which is where DefWindowProc consults WM_GETMINMAXINFO and enforces size
+    // constraints. This allows windows to be sized beyond their monitor boundaries.
+    UINT actualFlags = force ? (flags | SWP_NOSENDCHANGING) : flags;
+
+    // If the window is hidden, just do a single SetWindowPos — the IntelliSize
+    // verification loop uses GetWindowRect which can return stale data for hidden
+    // windows, causing the corrections to move the window to wrong positions.
+    if (!IsWindowVisible(hWnd)) {
+        return SetWindowPos(hWnd, nullptr, x, y, w, h, actualFlags) != FALSE;
+    }
+
+    // IntelliSize: iteratively compensate for OS size constraints.
+    // Some windows enforce min/max sizes via WM_GETMINMAXINFO. We detect the
+    // delta between requested and actual, then retry with correction.
+    int adjX = x, adjY = y, adjW = w, adjH = h;
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        BOOL ok = SetWindowPos(hWnd, nullptr, adjX, adjY, adjW, adjH, actualFlags);
+        if (!ok) {
+            LOG_WARN(L"ForceSetWindowPos: SetWindowPos failed for HWND %p: %u",
+                     (void*)hWnd, GetLastError());
+            return false;
+        }
+
+        RECT actual = {};
+        GetWindowRect(hWnd, &actual);
+        int gotX = actual.left, gotY = actual.top;
+        int gotW = actual.right - actual.left;
+        int gotH = actual.bottom - actual.top;
+
+        bool posOk = (abs(gotX - x) <= 2 && abs(gotY - y) <= 2);
+        bool sizeOk = (abs(gotW - w) <= 2 && abs(gotH - h) <= 2);
+
+        if (posOk && sizeOk) return true;
+
+        // Apply correction: overshoot by the delta
+        adjX += (x - gotX);
+        adjY += (y - gotY);
+        adjW += (w - gotW);
+        adjH += (h - gotH);
+    }
+
+    LOG_WARN(L"ForceSetWindowPos: could not converge on %d,%d %dx%d for HWND %p",
+             x, y, w, h, (void*)hWnd);
+    return true; // Still count as success — window was moved, just constrained
 }

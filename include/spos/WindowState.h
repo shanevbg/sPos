@@ -18,6 +18,19 @@ enum class WindowShowState {
     Maximized = SW_SHOWMAXIMIZED
 };
 
+enum class TitleMatchMode {
+    Exact = 0,
+    Contains = 1,
+    Ignore = 2,
+    Pattern = 3
+};
+
+enum class PersistMode {
+    None = 0,
+    WinEvent = 1,
+    Polling = 2
+};
+
 struct WindowInfo {
     HWND hWnd = nullptr;
     DWORD processId = 0;
@@ -48,6 +61,19 @@ struct SavedWindowState {
 
     // Display-only metadata
     DWORD processId = 0;
+
+    // Title matching
+    TitleMatchMode titleMatchMode = TitleMatchMode::Exact;
+    std::wstring titlePattern;
+
+    // Volatile window / persistent positioning
+    bool isVolatile = false;
+    PersistMode persistMode = PersistMode::None;
+
+    // App launching (Workspaces parity)
+    std::wstring cliArguments;
+    bool launchAsAdmin = false;
+    bool moveExisting = true;
 };
 
 struct ProfileData {

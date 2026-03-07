@@ -6,7 +6,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(MSVC)
-    add_compile_options(/W4 /utf-8 /permissive-)
+    add_compile_options(/W4 /utf-8 /permissive- /MP)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_compile_definitions(
         UNICODE
         _UNICODE
@@ -30,6 +31,9 @@ set(SPOS_SOURCES
     src/MainWindow.cpp
     src/SettingsManager.cpp
     src/HotkeyManager.cpp
+    src/PersistentPositioner.cpp
+    src/AppLauncher.cpp
+    src/LaunchStatusDialog.cpp
 )
 
 set(SPOS_HEADERS
@@ -46,6 +50,9 @@ set(SPOS_HEADERS
     include/spos/MainWindow.h
     include/spos/SettingsManager.h
     include/spos/HotkeyManager.h
+    include/spos/PersistentPositioner.h
+    include/spos/AppLauncher.h
+    include/spos/LaunchStatusDialog.h
 )
 
 add_executable(sPos WIN32

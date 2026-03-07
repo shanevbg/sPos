@@ -13,6 +13,8 @@ public:
         int restored = 0;
         int notFound = 0;
         int failed = 0;
+        int launched = 0;
+        std::vector<SavedWindowState> unmatchedWindows;
     };
     static RestoreResult RestoreProfile(const ProfileData& profile, bool restoreShowState = true,
                                         const std::vector<std::wstring>& hideExcludedExes = {});
@@ -21,11 +23,20 @@ public:
     static bool TileWindowsOnMonitor(HMONITOR hMonitor, bool horizontal = true);
     static bool TileWindowsAllMonitors(bool horizontal = true);
 
+    // Tile/cascade specific windows
+    static bool TileWindows(const std::vector<HWND>& windows, HMONITOR hMonitor, bool horizontal = true);
+    static bool CascadeWindows(const std::vector<HWND>& windows, HMONITOR hMonitor);
+
     // Cascade windows
     static bool CascadeWindowsOnMonitor(HMONITOR hMonitor);
 
     // Handle DPI scaling differences (public for per-window restore)
     static WindowRect ScaleRectForDpi(const WindowRect& rect, UINT savedDpi, UINT currentDpi);
+
+    // Move/resize a window. When force=true, uses SWP_NOSENDCHANGING to bypass
+    // WM_GETMINMAXINFO size constraints (allows windows larger than monitor).
+    static bool ForceSetWindowPos(HWND hWnd, int x, int y, int w, int h,
+                                  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE, bool force = true);
 
 private:
     // Batch move with DeferWindowPos, falls back to individual SetWindowPos on failure
